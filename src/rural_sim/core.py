@@ -42,13 +42,25 @@ def deploy_sites(m: int):
     return np.array([(5*ix/p, 5*iy/q) for ix, iy in kept], dtype=np.float64), np.array(kept, dtype=np.int64)
 
 
-def nearest_sites(xy, sites_xy):
+def nearest_sites(xy, sites_xy, chunk=2048):
+    """Serving slot per point (lowest slot on ties) and the squared-distance matrix.
+
+    Points are processed in chunks of rows so the intermediate array stays
+    (chunk, sites) instead of (points, sites, 2); the arithmetic is unchanged.
+    """
     xy = np.asarray(xy, dtype=np.float64)
     sites_xy = np.asarray(sites_xy, dtype=np.float64)
-    distances2 = ((xy[:, None, :] - sites_xy[None, :, :]) ** 2).sum(axis=2)
-    best = distances2.min(axis=1)
-    tied = distances2 <= best[:, None] + DIST2_TOL_KM2
-    return np.argmax(tied, axis=1), distances2
+    distances2 = np.empty((len(xy), len(sites_xy)), dtype=np.float64)
+    serving = np.empty(len(xy), dtype=np.int64)
+    for start in range(0, len(xy), chunk):
+        stop = start + chunk
+        block = ((xy[start:stop, None, 0] - sites_xy[None, :, 0]) ** 2
+                 + (xy[start:stop, None, 1] - sites_xy[None, :, 1]) ** 2)
+        distances2[start:stop] = block
+        best = block.min(axis=1)
+        tied = block <= best[:, None] + DIST2_TOL_KM2
+        serving[start:stop] = np.argmax(tied, axis=1)
+    return serving, distances2
 
 
 def coverage_mask(probe_power_dbm, p_min_dbm):

@@ -56,9 +56,12 @@ CREATE TABLE IF NOT EXISTS scan_summary (
  scanned_m_max INTEGER, first_threshold_neighbourhood TEXT,
  PRIMARY KEY(run_id,config_id,metric));
 CREATE TABLE IF NOT EXISTS checkpoints (
- run_id TEXT NOT NULL, config_id TEXT NOT NULL, m INTEGER NOT NULL,
+ run_id TEXT NOT NULL, config_id TEXT NOT NULL, m INTEGER NOT NULL, checksum TEXT,
  PRIMARY KEY(run_id,config_id,m));
 """
+
+CHECKSUM_TABLES = [("sites", "site_slot"), ("sectors", "sector_id"), ("snapshots", "snapshot_id"),
+                   ("loads", "snapshot_id,sector_id"), ("summary", "m")]
 
 
 def atomic_json(path, data):
@@ -74,6 +77,8 @@ def code_version():
         head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         status = subprocess.check_output(["git", "status", "--porcelain"], text=True).strip()
         files = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard"], text=True).splitlines()
+        # results/ holds exported outputs, not code: publishing them must not change the fingerprint.
+        files = [name for name in files if not name.startswith("results/")]
         digest = hashlib.sha256()
         for name in sorted(files):
             path = Path(name)
@@ -86,9 +91,101 @@ def code_version():
             "content_sha256": content_sha256}
 
 
+def default_run_dir(mode, cfg, cache, m_values, snapshot_ids=None):
+    """Content-addressed run directory: same code, config, cache and scope -> same name.
+
+    Different experiments can never collide, and a code or config change names a new
+    directory instead of invalidating an existing one.
+    """
+    identity = {
+        "mode": mode,
+        "config_hash": resolved_config(cfg)["config_hash"],
+        "cache_id": cache.cache_id,
+        "code": code_version(),
+        "m_values": [int(m) for m in m_values],
+        "snapshot_count": len(snapshot_ids) if snapshot_ids is not None else cfg.snapshot_count,
+    }
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return Path("artifacts") / f"{mode}-{digest[:20]}"
+
+
+def threshold_neighbourhood(rows, mean_index, ci_index, m95):
+    """[m, ci_low, ci_high, overlaps_m95] for the deployments next to M95.
+
+    `overlaps_m95` answers whether the threshold crossing is separated from its
+    neighbours: True means the two 95% t intervals intersect, so the crossing at M95
+    is not statistically distinguishable from that M.
+    """
+    if not m95:
+        return []
+    nearby = [
+        [row[0], None if row[ci_index] is None else row[mean_index] - row[ci_index],
+         None if row[ci_index] is None else row[mean_index] + row[ci_index], None]
+        for row in rows if abs(row[0] - m95) <= 1
+    ]
+    centre = next(row for row in nearby if row[0] == m95)
+    for row in nearby:
+        row[3] = (None if centre[1] is None or row[1] is None
+                  else max(row[1], centre[1]) <= min(row[2], centre[2]))
+    return nearby
+
+
 def init_database(path):
     with sqlite3.connect(path) as db:
         db.executescript(SCHEMA)
+        if "checksum" not in {row[1] for row in db.execute("PRAGMA table_info(checkpoints)")}:
+            # Checkpoints written before checksums existed carry no digest: start them over.
+            db.execute("DROP TABLE checkpoints")
+            db.executescript(SCHEMA)
+
+
+def deployment_checksum(db, run_id, config_id, m, coverage_dir):
+    """SHA256 over every row of one deployment and its two coverage matrices.
+
+    A resume, or a later phase that trusts this deployment without rerunning the radio
+    simulation, can recompute it: any edited row or rewritten matrix changes the digest.
+    """
+    digest = hashlib.sha256()
+    for table, order in CHECKSUM_TABLES:
+        rows = db.execute(f"SELECT * FROM {table} WHERE run_id=? AND config_id=? AND m=? ORDER BY {order}",
+                          (run_id, config_id, m)).fetchall()
+        digest.update(json.dumps(rows, allow_nan=False).encode())
+    for name in ["binary_t0.npy", "probability.npy"]:
+        digest.update(hashlib.sha256((Path(coverage_dir)/name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def verify_scope(db, run_id, config_id, m_values):
+    """A run directory owns exactly one run: refuse rows of another run, config or deployment."""
+    marks = ",".join("?" * len(m_values))
+    for table in ["snapshots", "sectors", "loads", "sites", "summary", "scan_summary", "checkpoints"]:
+        terms = ["config_id IS NOT ?", "run_id IS NOT ?"]
+        params = [config_id, run_id]
+        if table != "scan_summary":
+            terms.append(f"m IS NULL OR m NOT IN ({marks})")
+            params.extend(m_values)
+        if db.execute(f"SELECT 1 FROM {table} WHERE " + " OR ".join(terms) + " LIMIT 1", params).fetchone():
+            raise RuntimeError(f"Unexpected run, config or deployment in {table}")
+
+
+def verify_run(run_dir):
+    """Recompute the scope and every deployment checksum; raise if anything was altered."""
+    run_dir = Path(run_dir)
+    manifest = json.loads((run_dir/"run_manifest.json").read_text(encoding="utf-8"))
+    if manifest.get("status") != "complete":
+        raise RuntimeError("Run is not complete")
+    run_id, config_id = run_dir.name, manifest["config_hash"]
+    with sqlite3.connect(run_dir/"results.sqlite") as db:
+        verify_scope(db, run_id, config_id, manifest["m_values"])
+        for m in manifest["m_values"]:
+            stored = db.execute("SELECT checksum FROM checkpoints WHERE run_id=? AND config_id=? AND m=?",
+                                (run_id, config_id, m)).fetchone()
+            if not stored or stored[0] != deployment_checksum(db, run_id, config_id, m,
+                                                               run_dir/"coverage"/f"M{m:03d}"):
+                raise RuntimeError(f"Corrupt M={m}; rerun with --resume")
+    return run_dir
 
 
 def write_deployment(db, run_id, config_id, result, cfg):
@@ -185,35 +282,17 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False):
     with sqlite3.connect(run_dir/"results.sqlite") as db:
         db.execute("PRAGMA foreign_keys=ON")
         try:
+            verify_scope(db, run_dir.name, config_id, m_values)
             for m in m_values:
-                done = db.execute("SELECT 1 FROM checkpoints WHERE run_id=? AND config_id=? AND m=?",
-                                  (run_dir.name, config_id, m)).fetchone()
-                if resume and done:
-                    counts = [db.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id=? AND config_id=? AND m=?",
-                                         (run_dir.name, config_id, m)).fetchone()[0]
-                              for table in ["sites", "sectors"]]
-                    ns = db.execute("SELECT COUNT(*) FROM snapshots WHERE run_id=? AND config_id=? AND m=?",
-                                    (run_dir.name, config_id, m)).fetchone()[0]
-                    nl = db.execute("SELECT COUNT(*) FROM loads WHERE run_id=? AND config_id=? AND m=?",
-                                    (run_dir.name, config_id, m)).fetchone()[0]
-                    coverage_dir = run_dir/"coverage"/f"M{m:03d}"
-                    if counts == [m, m] and ns == len(snapshot_ids or range(cfg.snapshot_count)) and nl == ns*m and all(
-                            (coverage_dir/f"{name}.{ext}").is_file() for name in ["binary_t0", "probability"] for ext in ["npy", "png"]):
-                        probability = np.load(coverage_dir/"probability.npy")
-                        binary = np.load(coverage_dir/"binary_t0.npy")
-                        n = round(10000/cfg.grid_spacing_m)
-                        area = np.array([r[0] for r in db.execute(
-                            "SELECT area_coverage FROM snapshots WHERE run_id=? AND config_id=? AND m=? ORDER BY snapshot_id",
-                            (run_dir.name, config_id, m))])
-                        if (probability.shape == binary.shape == (n, n) and np.isfinite(probability).all()
-                                and np.isin(binary, [False, True]).all()
-                                and abs(probability.mean()-area.mean()) < 1e-12):
-                            expected_binary = db.execute(
-                                "SELECT area_coverage FROM snapshots WHERE run_id=? AND config_id=? AND m=? AND snapshot_id=0",
-                                (run_dir.name, config_id, m)).fetchone()[0]
-                            if abs(binary.mean()-expected_binary) < 1e-12:
-                                continue
-                if done:
+                coverage_dir = run_dir/"coverage"/f"M{m:03d}"
+                stored = db.execute("SELECT checksum FROM checkpoints WHERE run_id=? AND config_id=? AND m=?",
+                                    (run_dir.name, config_id, m)).fetchone()
+                files = [coverage_dir/f"{name}.{ext}" for name in ["binary_t0", "probability"]
+                         for ext in ["npy", "png"]]
+                if (resume and stored and all(path.is_file() for path in files)
+                        and stored[0] == deployment_checksum(db, run_dir.name, config_id, m, coverage_dir)):
+                    continue
+                if stored:
                     db.execute("DELETE FROM checkpoints WHERE run_id=? AND config_id=? AND m=?",
                                (run_dir.name, config_id, m))
                 result = run_deployment(m, cfg, cache, snapshot_ids)
@@ -221,29 +300,32 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False):
                     write_deployment(db, run_dir.name, config_id, result, cfg)
                 save_deployment_files(run_dir, result, cfg)
                 with db:
-                    db.execute("INSERT INTO checkpoints VALUES (?,?,?)",
-                               (run_dir.name, config_id, m))
+                    db.execute("INSERT INTO checkpoints VALUES (?,?,?,?)",
+                               (run_dir.name, config_id, m,
+                                deployment_checksum(db, run_dir.name, config_id, m, coverage_dir)))
                 print(f"M={m:3d} complete", flush=True)
         except BaseException:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest["status"] = "incomplete"
             atomic_json(manifest_path, manifest)
             raise
-        rows = db.execute("SELECT m,area_mean,population_mean,satisfaction_mean FROM summary WHERE run_id=? AND config_id=? ORDER BY m",
+        rows = db.execute("SELECT m,area_mean,area_ci95_half_width,population_mean,population_ci95_half_width,"
+                          "satisfaction_mean,satisfaction_ci95_half_width FROM summary "
+                          "WHERE run_id=? AND config_id=? ORDER BY m",
                           (run_dir.name, config_id)).fetchall()
         complete = len(rows) == len(m_values) and [r[0] for r in rows] == list(m_values)
         if complete:
             db.execute("DELETE FROM scan_summary WHERE run_id=? AND config_id=? AND metric != '_checkpoint'",
                        (run_dir.name, config_id))
-            for metric, idx in [("area_coverage", 1), ("population_coverage", 2), ("user_satisfaction", 3)]:
-                values = [r[idx] for r in rows]
+            for metric, mean_index, ci_index in [("area_coverage", 1, 2), ("population_coverage", 3, 4),
+                                                  ("user_satisfaction", 5, 6)]:
+                values = [r[mean_index] for r in rows]
                 summary = scan_summary(values, m_values=[r[0] for r in rows])
                 m95 = summary["m95"]
-                neighbourhood = list(range(max(1, m95-2), min(100, m95+2)+1)) if m95 else []
                 db.execute("INSERT INTO scan_summary VALUES (?,?,?,?,?,?,?,?,?,?)",
                            (run_dir.name, config_id, metric, m95, summary["peak"], summary["peak_m"],
                             summary["reached"], summary["scanned_m_min"], summary["scanned_m_max"],
-                            json.dumps(neighbourhood)))
+                            json.dumps(threshold_neighbourhood(rows, mean_index, ci_index, m95))))
         db.commit()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["status"] = "complete" if complete else "incomplete"
@@ -252,7 +334,8 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False):
     return run_dir
 
 
-def report(run_dir):
+def report(run_dir, publish=None):
+    """Export CSV and figures; with `publish`, copy that exported set into a tracked directory."""
     run_dir = Path(run_dir)
     out = run_dir/"exports"
     out.mkdir(exist_ok=True)
@@ -265,6 +348,16 @@ def report(run_dir):
             frame = frame[frame.run_id == run_dir.name]
             frame.to_csv(out/f"{table}.csv", index=False)
     summary = pd.read_csv(out/"summary.csv")
+    # Derived readings added to the export only; the database tables stay the numeric source.
+    snapshots = pd.read_csv(out/"snapshots.csv")
+    loads = pd.read_csv(out/"loads.csv")
+    difference = {m: mean_ci95(group.population_coverage - group.area_coverage)
+                  for m, group in snapshots.groupby("m")}
+    summary["population_minus_area_mean"] = summary.m.map({m: v[0] for m, v in difference.items()})
+    summary["population_minus_area_ci95_half_width"] = summary.m.map({m: v[2] for m, v in difference.items()})
+    summary["idle_fraction"] = summary.m.map(loads.groupby("m").is_active.apply(lambda s: float((s == 0).mean())))
+    summary["mean_throughput_mbps"] = summary.m.map(snapshots.groupby("m").total_rate_bps.mean() / 1e6)
+    summary.to_csv(out/"summary.csv", index=False)
     fig, ax = plt.subplots(figsize=(8, 5), constrained_layout=True)
     for name, column, ci in [("Area coverage", "area_mean", "area_ci95_half_width"),
                              ("Population coverage", "population_mean", "population_ci95_half_width"),
@@ -291,4 +384,11 @@ def report(run_dir):
     ax.set(xlabel="Number of sites M", ylabel="Mean actual sector load", ylim=(0, 1))
     ax.grid(alpha=.2); fig.savefig(out/"mean_sector_load.png", dpi=180)
     plt.close(fig)
+    if publish:
+        publish = Path(publish)
+        publish.mkdir(parents=True, exist_ok=True)
+        for path in sorted(out.iterdir()):
+            # loads.csv is ~70 MB (606,000 sector rows): it stays in the run database.
+            if path.suffix in (".csv", ".png") and path.name != "loads.csv":
+                shutil.copy2(path, publish/path.name)
     return out

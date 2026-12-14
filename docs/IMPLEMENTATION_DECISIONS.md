@@ -30,3 +30,22 @@
 - 结果约束：仅草案 S1 基线，无成本/功耗结论；满意率95% t区间部分超过1个百分点目标，不追加样本、不宣称达到精度。
 - 补充输出：为覆盖 §5.4 的实际速率分布，每个 M 保存 `actual_rate_histogram.csv`（活跃用户、含零速率，5 Mbps 分箱）；第二次运行目录为 `artifacts/baseline_final/`，与首次 `artifacts/baseline/` 的快照数值逐值一致。首次运行目录 `artifacts/baseline/` 的清单 `cache_path` 误指向 `shadow_grid_100m.npy` 文件而非缓存目录，该目录作废、不作交付。
 - 收尾重跑：提交后在当前提交上重跑完整扫描，交付目录为 `artifacts/baseline_final2/`，验收、网格复核、smoke 与运行清单均绑定该提交；`artifacts/baseline_final/` 绑定提交前的代码指纹、不可续跑，仅作对照、不作交付。
+
+## 合并独立复核实现（2026-12-14）
+
+背景：队友在分支 `feature/phase1-crosscheck`（提交 `6f5d57b`）独立实现了阶段一并发布正式结果。两套实现逐值一致（最大绝对差 ≤ 3.3e-16，覆盖概率图与二值图逐元素相同）。合并原则：**合并代码，不合并证据链**——主干保留可继续长出阶段二～四的实现，复核实现只保留其已发布数值。
+
+- **决定**：主干为 `src/rural_sim/`，不引入 `s1_reference` 的代码、缓存契约、CLI 与表结构。**原因/影响**：其配置用 `Literal` 锁死、`radio.py` 硬编码约十个常数、`service()` 假设一槽一扇区，阶段二每换一档参数要改三处、S3 需重写；主干已参数化并预留 `sector_id = 3*site_slot + local_id`。**批准人**：用户。
+- **决定**：复核实现只保留 `reference/s1_crosscheck/results/` 的三份 CSV 与说明文档，代码留在该分支上。**原因/影响**：避免把约 1000 行不再维护的代码带进主干（逐行可解释性要求）；`tests/test_crosscheck.py` 读这些数值与最新完整扫描比对，核心算法被改动会失败。**批准人**：用户。
+- **决定**：运行目录改为内容寻址 `artifacts/<mode>-<sha256(代码,配置,缓存,范围)[:20]>`，`--run-dir` 仍可覆盖。**原因/影响**：取自复核实现；避免 `baseline` / `baseline_final` / `baseline_final2` 这类手工命名与作废目录，阶段二多组参数不会互相覆盖。**批准人**：用户。
+- **决定**：`scan_summary.first_threshold_neighbourhood` 改为 `[m, 区间下限, 区间上限, 是否与 M95 重叠]`，不再只是 M 编号列表。**原因/影响**：取自复核实现；面积 M95=9 的区间与 M=8、10 不重叠，阈值站数在统计上可区分。数值与复核实现逐值相同。**批准人**：用户。
+- **决定**：`exports/summary.csv` 增加派生列 `population_minus_area_mean`、`population_minus_area_ci95_half_width`、`idle_fraction`、`mean_throughput_mbps`，只写导出、不改数据库表结构。**原因/影响**：取自复核实现；空闲扇区比例是实验 (s) 的要求项，数据库表保持阶段一既有 schema。**批准人**：用户。
+- **决定**：`nearest_sites` 按 2048 行分块计算平方距离。**原因/影响**：取自复核实现；避免 `(点数, 站数, 2)` 临时数组（50 m 网格时约 64 MB），算术不变、结果逐位相同，核心耗时下降约 10–50%。**批准人**：用户。
+- **决定**：完整扫描需显式 `--approved`。**原因/影响**：取自复核实现；现有验收/网格复核/smoke 三道关卡只证明"可以跑"，授权与可运行分离。**批准人**：用户。
+- **决定**：`pyproject.toml` 增加 `[tool.pytest.ini_options] testpaths = ["tests"]`。**原因/影响**：取自复核实现；`validate` 调用 `pytest -q`，不限定目录时会把工作区里的其他副本（如 worktree）一起收集，导致同名测试模块冲突。**批准人**：用户。
+## 合并后的完整性校验与结果发布（2026-12-14，补充）
+
+- **决定**：`checkpoints` 增加 `checksum` 列，存该 M 的 `sites`/`sectors`/`snapshots`/`loads`/`summary` 全部行与 `binary_t0.npy`、`probability.npy` 的 SHA256；续跑时重算比对，不一致即重算该 M；新增 `rural-sim verify <run_dir>` 重算整轮。**原因/影响**：取自复核实现；阶段四要读旧库算成本而不重跑无线仿真，必须能证明库没被改过。原先的"行数 + 均值"校验被替换（代码更短、证明更强）。PNG 只查存在、不入摘要，避免不同 matplotlib 版本的重绘差异误判。实测整轮 100 个 M 重算耗时 2.5 s。**批准人**：用户。
+- **决定**：新增 `verify_scope`，运行开始时拒绝同一数据库里出现其他 `run_id`、`config_id` 或范围外 `m` 的行。**原因/影响**：取自复核实现；配合内容寻址目录，保证"一个目录只属于一次运行"。**批准人**：用户。
+- **决定**：旧数据库（无 `checksum` 列）的 `checkpoints` 表在 `init_database` 中重建。**原因/影响**：检查点只是续跑标记，重建等于强制重算，不会丢失数值。**批准人**：用户。
+- **决定**：正式结果提交进仓库 `results/`，由 `report <run_dir> --publish results` 复制 `exports/` 下的 CSV 与三张汇总图；`code_version()` 的文件指纹排除 `results/`。**原因/影响**：取自复核实现；老师可直接看到交付物；排除 `results/` 是因为发布产物会改变代码指纹，否则每次发布都会让三道关卡失效、形成循环。数据库、`.npy`、缓存仍不提交。**批准人**：用户。

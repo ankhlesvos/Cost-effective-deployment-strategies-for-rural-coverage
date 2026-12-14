@@ -13,7 +13,7 @@ import pandas as pd
 from .cache import ensure_cache
 from .config import load_config
 from .core import deploy_sites, theoretical_area_coverage
-from .runner import code_version, execute_run, report
+from .runner import code_version, default_run_dir, execute_run, report, verify_run
 from .config import resolved_config
 
 
@@ -64,13 +64,19 @@ def main(argv=None):
     p = sub.add_parser("grid-review"); p.add_argument("--config", default="configs/base.yaml")
     p = sub.add_parser("run"); p.add_argument("--config", default="configs/base.yaml")
     p.add_argument("--experiment", choices=["baseline"], default="baseline")
-    p.add_argument("--resume", action="store_true"); p.add_argument("--run-dir", default="artifacts/baseline")
-    p = sub.add_parser("report"); p.add_argument("run_dir")
+    p.add_argument("--resume", action="store_true"); p.add_argument("--run-dir", default=None)
+    p.add_argument("--approved", action="store_true", help="explicit authorisation for the full scan")
+    p = sub.add_parser("report"); p.add_argument("run_dir"); p.add_argument("--publish", default=None)
+    p = sub.add_parser("verify"); p.add_argument("run_dir")
     args = parser.parse_args(argv)
+    if args.command == "run" and args.approved is not True:
+        raise SystemExit("完整扫描需要显式授权：加上 --approved")
     if args.command == "validate":
         validate(args.config); return
     if args.command == "report":
-        report(args.run_dir); return
+        report(args.run_dir, args.publish); return
+    if args.command == "verify":
+        verify_run(args.run_dir); print(f"{args.run_dir} 校验通过"); return
     cfg = load_config(args.config)
     if args.command == "grid-review":
         selected = grid_review(cfg, "artifacts/grid_review")
@@ -78,6 +84,7 @@ def main(argv=None):
             raise SystemExit(f"需将 configs/base.yaml 的 grid_spacing_m 改为 {selected}，生成新缓存后再运行；未启动完整扫描。")
         ensure_cache(cfg)
         return
+    cache = ensure_cache(cfg)
     if args.command == "run":
         status_path = Path("artifacts/validation/status.json")
         acceptance = json.loads(status_path.read_text(encoding="utf-8")) if status_path.exists() else {}
@@ -90,7 +97,7 @@ def main(argv=None):
         review = json.loads(resolution_path.read_text(encoding="utf-8"))
         if review["selected_grid_spacing_m"] != cfg.grid_spacing_m or review["config_hash"] != resolved_config(cfg)["config_hash"] or review["code"] != code_version():
             raise SystemExit("配置分辨率未按复核结果冻结，拒绝完整扫描")
-        smoke_manifest = Path("artifacts/smoke/run_manifest.json")
+        smoke_manifest = default_run_dir("smoke", cfg, cache, [1, 4, 16, 64], [0, 1])/"run_manifest.json"
         if not smoke_manifest.exists():
             raise SystemExit("smoke 未完成，拒绝完整扫描")
         smoke = json.loads(smoke_manifest.read_text(encoding="utf-8"))
@@ -98,11 +105,12 @@ def main(argv=None):
                 or smoke["code"] != code_version() or smoke.get("snapshot_count") != 2
                 or smoke.get("m_values") != [1, 4, 16, 64]):
             raise SystemExit("smoke 与当前配置或代码不一致，拒绝完整扫描")
-    cache = ensure_cache(cfg)
     if args.command == "smoke":
-        execute_run(cfg, cache, "artifacts/smoke", [1, 4, 16, 64], [0, 1], True)
+        execute_run(cfg, cache, default_run_dir("smoke", cfg, cache, [1, 4, 16, 64], [0, 1]),
+                    [1, 4, 16, 64], [0, 1], True)
     else:
-        execute_run(cfg, cache, args.run_dir, range(1, 101), None, args.resume)
+        run_dir = Path(args.run_dir) if args.run_dir else default_run_dir("baseline", cfg, cache, range(1, 101))
+        execute_run(cfg, cache, run_dir, range(1, 101), None, args.resume)
 
 
 if __name__ == "__main__":
