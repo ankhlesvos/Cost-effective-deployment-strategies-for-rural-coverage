@@ -1,0 +1,11 @@
+.venv/
+venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+artifacts/
+pip-install.log
+pytest-of-*/
+pip-build-env-*/
+pip-build-tracker-*/

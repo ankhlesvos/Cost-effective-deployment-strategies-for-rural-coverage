@@ -1,0 +1,26 @@
+scheme: S1
+placement: Grid
+association_rule: nearest
+interference_mode: active_only
+population_layout: "80_20"
+master_seed: 20261213
+layout_seed:
+population_count: 1000
+central_population_fraction: 0.8
+area_side_km: 10.0
+central_area_km2: 20.0
+snapshot_count: 120
+max_sites: 100
+grid_spacing_m: 100.0
+activation_probability: 0.05
+required_rate_bps: 30000000.0
+bandwidth_hz: 20000000.0
+frequency_mhz: 800.0
+base_station_height_m: 30.0
+mobile_height_m: 1.5
+transmit_power_w: 40.0
+transmit_gain_dbi: 8.0
+receive_gain_dbi: 0.0
+noise_spectral_density_dbm_hz: -174.0
+noise_figure_db: 7.0
+shadow_std_db: 6.0
