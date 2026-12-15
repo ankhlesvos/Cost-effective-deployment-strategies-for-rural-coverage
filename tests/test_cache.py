@@ -39,7 +39,7 @@ def test_config_thresholds_and_yaml() -> None:
 def test_population_and_all_stream_paths(tmp_path: Path) -> None:
     cfg = small_config()
     cache = ensure_cache(cfg, tmp_path)
-    assert cache.activation_mask_path.name == "activation_a005.npy"
+    assert cache.activation_mask_path.name == "activation_p0.05.npy"
     assert cache.grid_shadow_path.name == "shadow_grid_5000m.npy"
     xy = np.load(cache.residents_path)
     central_count = round(cfg.population_count * cfg.central_population_fraction)
@@ -95,6 +95,8 @@ def test_manifest_reuse_and_grid_independence(tmp_path: Path) -> None:
     assert first.manifest["cache_contract"]["population"]["layout_id"] == "80_20:20261213"
     assert first.manifest["cache_contract"]["shapes"]["resident_shadow"] == [3, 2, 10]
     for name, record in first.manifest["files"].items():
+        if name == "activation_mask":
+            record = record[repr(cfg.activation_probability)]
         path = getattr(first, f"{name}_path")
         assert record["shape"] == list(np.load(path, mmap_mode="r").shape)
         assert record["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
@@ -113,7 +115,8 @@ def test_manifest_reuse_and_grid_independence(tmp_path: Path) -> None:
     assert not np.any(np.load(first.activation_mask_path) & ~np.load(other_activity.activation_mask_path))
     for name in ["residents", "activation_u", "resident_shadow", "grid_shadow"]:
         assert first.manifest["files"][name] == other_activity.manifest["files"][name]
-    assert other_activity.manifest["files"]["activation_mask"]["activation_probability"] == 0.1
+    assert other_activity.manifest["files"]["activation_mask"]["0.1"]["activation_probability"] == 0.1
+    assert first.manifest["files"]["activation_mask"]["0.05"]["activation_probability"] == 0.05
     other_population = ensure_cache(small_config(layout_seed=20261214), tmp_path)
     assert other_population.cache_id != first.cache_id
     np.testing.assert_array_equal(
@@ -131,3 +134,112 @@ def test_cache_rejects_corruption(tmp_path: Path) -> None:
         stream.write(bytes([byte[0] ^ 1]))
     with pytest.raises(RuntimeError, match="checksum"):
         ensure_cache(small_config(), tmp_path)
+
+
+def test_activation_masks_are_keyed_by_exact_probability(tmp_path: Path) -> None:
+    high = small_config(activation_probability=0.0504)
+    low = small_config(activation_probability=0.05)
+    first = ensure_cache(high, tmp_path)
+    high_bytes = first.activation_mask_path.read_bytes()
+    second = ensure_cache(low, tmp_path)
+
+    assert first.cache_id == second.cache_id
+    assert first.activation_mask_path.name == "activation_p0.0504.npy"
+    assert second.activation_mask_path.name == "activation_p0.05.npy"
+    assert first.activation_mask_path != second.activation_mask_path
+    assert set(first.manifest["files"]["activation_mask"]) == {"0.0504"}
+    assert set(second.manifest["files"]["activation_mask"]) == {"0.05", "0.0504"}
+    for cache, probability in [(first, 0.0504), (second, 0.05)]:
+        record = cache.manifest["files"]["activation_mask"][repr(probability)]
+        assert record["path"] == cache.activation_mask_path.name
+        assert record["activation_probability"] == probability
+        assert record["sha256"] == hashlib.sha256(
+            cache.activation_mask_path.read_bytes()
+        ).hexdigest()
+        np.testing.assert_array_equal(
+            np.load(cache.activation_mask_path),
+            np.load(cache.activation_u_path) < probability,
+        )
+    # A lower threshold can only add active residents.
+    assert not np.any(
+        np.load(first.activation_mask_path) & ~np.load(second.activation_mask_path)
+    )
+    assert first.activation_mask_path.read_bytes() == high_bytes
+    on_disk = json.loads((second.path / "manifest.json").read_text(encoding="utf-8"))
+    assert on_disk["files"]["activation_mask"] == second.manifest["files"]["activation_mask"]
+
+    # Reuse must neither rewrite the manifest nor touch the mask bytes.
+    reused = ensure_cache(low, tmp_path)
+    assert reused.manifest == second.manifest
+    assert reused.activation_mask_path == second.activation_mask_path
+    assert reused.activation_mask_path.read_bytes() == second.activation_mask_path.read_bytes()
+    assert first.activation_mask_path.read_bytes() == high_bytes
+
+
+def test_legacy_single_record_manifest_is_migrated(tmp_path: Path) -> None:
+    cfg = small_config()
+    cache = ensure_cache(cfg, tmp_path)
+    legacy_path = cache.path / "activation_a005.npy"
+    legacy_path.write_bytes(cache.activation_mask_path.read_bytes())
+    legacy_record = {
+        **cache.manifest["files"]["activation_mask"]["0.05"],
+        "path": legacy_path.name,
+        "sha256": hashlib.sha256(legacy_path.read_bytes()).hexdigest(),
+    }
+    manifest_path = cache.path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"]["activation_mask"] = legacy_record
+    manifest_path.write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+    migrated = ensure_cache(cfg, tmp_path)
+    records = migrated.manifest["files"]["activation_mask"]
+    assert set(records) == {"0.05"}
+    assert records["0.05"] == legacy_record
+    assert migrated.activation_mask_path == legacy_path
+    assert records["0.05"]["sha256"] == hashlib.sha256(legacy_path.read_bytes()).hexdigest()
+    np.testing.assert_array_equal(
+        np.load(legacy_path),
+        np.load(cache.activation_u_path) < cfg.activation_probability,
+    )
+    on_disk = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert on_disk["files"]["activation_mask"] == {"0.05": legacy_record}
+
+
+def test_mask_record_without_probability_is_rejected(tmp_path: Path) -> None:
+    import pytest
+    cfg = small_config()
+    cache = ensure_cache(cfg, tmp_path)
+    manifest_path = cache.path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del manifest["files"]["activation_mask"]["0.05"]["activation_probability"]
+    manifest_path.write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="activation_probability"):
+        ensure_cache(cfg, tmp_path)
+
+
+def test_mask_record_key_must_match_probability(tmp_path: Path) -> None:
+    import pytest
+    cfg = small_config(activation_probability=0.0504)
+    cache = ensure_cache(cfg, tmp_path)
+    manifest_path = cache.path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    records = manifest["files"]["activation_mask"]
+    # The key claims 0.05 while the record (and its file) really holds 0.0504.
+    records["0.05"] = records.pop("0.0504")
+    manifest_path.write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="activation_probability"):
+        ensure_cache(small_config(activation_probability=0.05), tmp_path)
+
+
+def test_mask_record_rejects_invalid_probability(tmp_path: Path) -> None:
+    import pytest
+    cfg = small_config()
+    cache = ensure_cache(cfg, tmp_path)
+    manifest_path = cache.path / "manifest.json"
+    original = manifest_path.read_text(encoding="utf-8")
+    for bad in ["0.05", True, None, float("nan"), float("inf")]:
+        manifest = json.loads(original)
+        manifest["files"]["activation_mask"]["0.05"]["activation_probability"] = bad
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        with pytest.raises(RuntimeError, match="activation_probability"):
+            ensure_cache(cfg, tmp_path)

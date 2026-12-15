@@ -28,11 +28,22 @@ def test_small_cache_end_to_end_and_report(tmp_path: Path):
         np.save(f, activation < cfg.activation_probability)
     manifest = empty_cache.manifest
     from rural_sim.cache import _array_record
-    for key in ["activation_u", "activation_mask"]:
-        manifest["files"][key] = {**_array_record(getattr(empty_cache, f"{key}_path")),
-                                  "activation_probability": cfg.activation_probability}
+    manifest["files"]["activation_u"] = {
+        **_array_record(empty_cache.activation_u_path),
+        "activation_probability": cfg.activation_probability,
+    }
+    manifest["files"]["activation_mask"] = {
+        repr(cfg.activation_probability): {
+            **_array_record(empty_cache.activation_mask_path),
+            "predicate": "activation_u < activation_probability",
+            "activation_probability": cfg.activation_probability,
+        }
+    }
     import json
     (empty_cache.path / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    # The rewritten manifest must still satisfy the cache contract checks.
+    reloaded = ensure_cache(cfg, tmp_path / "empty_cache")
+    assert reloaded.activation_mask_path == empty_cache.activation_mask_path
     empty = run_deployment(4, cfg, empty_cache)
     assert all(r["active_count"] == 0 and r["user_satisfaction"] is None and r["q_unlimited"] is None
                for r in empty["snapshots"])

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 import uuid
 from dataclasses import dataclass
@@ -101,14 +102,82 @@ def _array_record(path: Path) -> dict:
 
 
 def _paths(path: Path, cfg: SimulationConfig) -> dict[str, Path]:
-    alpha = f"{cfg.activation_probability * 100:03.0f}"
+    key = _activation_key(cfg.activation_probability)
     return {
         "residents_path": path / "residents.npy",
         "activation_u_path": path / "activation_u.npy",
-        "activation_mask_path": path / f"activation_a{alpha}.npy",
+        "activation_mask_path": path / f"activation_p{key}.npy",
         "resident_shadow_path": path / "shadow_residents.npy",
         "grid_shadow_path": path / f"shadow_grid_{cfg.grid_spacing_m:g}m.npy",
     }
+
+
+def _activation_key(probability: float) -> str:
+    """Exact, rounding-free identity of an activation probability."""
+    return repr(float(probability))
+
+
+def _mask_record(path: Path, probability: float) -> dict:
+    return {
+        **_array_record(path),
+        "predicate": "activation_u < activation_probability",
+        "activation_probability": probability,
+    }
+
+
+def _write_manifest(manifest_path: Path, manifest: dict) -> None:
+    """Publish the manifest atomically so a crash cannot leave a half-written file."""
+    temporary = manifest_path.with_name(f"{manifest_path.name}.{uuid.uuid4().hex}.tmp")
+    temporary.write_text(
+        json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
+    temporary.replace(manifest_path)
+
+
+def _record_probability(label: object, record: object) -> float:
+    """Return a record's activation probability after checking it is a finite number."""
+    if not isinstance(record, dict) or "activation_probability" not in record:
+        raise RuntimeError(
+            f"Cache manifest activation_mask record {label!r} lacks "
+            "activation_probability; cache is corrupt"
+        )
+    probability = record["activation_probability"]
+    if isinstance(probability, bool) or not isinstance(probability, (int, float)):
+        raise RuntimeError(
+            f"Cache manifest activation_mask record {label!r} has a non-numeric "
+            "activation_probability; cache is corrupt"
+        )
+    if isinstance(probability, float) and not math.isfinite(probability):
+        raise RuntimeError(
+            f"Cache manifest activation_mask record {label!r} has a non-finite "
+            "activation_probability; cache is corrupt"
+        )
+    return probability
+
+
+def _mask_records(manifest: dict) -> tuple[dict, bool]:
+    """Return files["activation_mask"] as {probability string: record}.
+
+    The second element reports whether a legacy single-record manifest was migrated.
+    """
+    records = manifest["files"].get("activation_mask", {})
+    if not isinstance(records, dict):
+        raise RuntimeError(
+            "Cache manifest activation_mask entry is not a mapping; cache is corrupt"
+        )
+    migrated = False
+    if "sha256" in records:  # legacy single-record format
+        probability = _record_probability("activation_mask", records)
+        records = {_activation_key(probability): records}
+        migrated = True
+    for key, record in records.items():
+        probability = _record_probability(key, record)
+        if _activation_key(probability) != key:
+            raise RuntimeError(
+                f"Cache manifest activation_mask key {key!r} does not match its record's "
+                f"activation_probability {_activation_key(probability)!r}; cache is corrupt"
+            )
+    return records, migrated
 
 
 def _cache_contract(cfg: SimulationConfig) -> dict:
@@ -167,9 +236,9 @@ def _build(cfg: SimulationConfig, path: Path, paths: dict[str, Path]) -> dict:
         allow_pickle=False,
     )
     files["activation_mask"] = {
-        **_array_record(paths["activation_mask_path"]),
-        "predicate": "activation_u < activation_probability",
-        "activation_probability": cfg.activation_probability,
+        _activation_key(cfg.activation_probability): _mask_record(
+            paths["activation_mask_path"], cfg.activation_probability
+        ),
     }
     seeds = {
         name: {
@@ -227,19 +296,32 @@ def ensure_cache(cfg: SimulationConfig, root: Path = Path("artifacts/cache")) ->
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["cache_contract"] != contract:
         raise RuntimeError("Cache manifest does not match the required random-input contract")
-    if not paths["activation_mask_path"].exists():
-        np.save(paths["activation_mask_path"],
-                np.load(paths["activation_u_path"], mmap_mode="r") < cfg.activation_probability,
-                allow_pickle=False)
-        manifest["files"]["activation_mask"] = {
-            **_array_record(paths["activation_mask_path"]),
-            "predicate": "activation_u < activation_probability",
-            "activation_probability": cfg.activation_probability,
-        }
-        manifest_path.write_text(json.dumps(manifest, indent=2, allow_nan=False)+"\n", encoding="utf-8")
-    for name, file_path in paths.items():
-        if _sha256(file_path) != manifest["files"][name.removesuffix("_path")]["sha256"]:
+    for name in ["residents", "activation_u", "resident_shadow", "grid_shadow"]:
+        file_path = paths[f"{name}_path"]
+        if _sha256(file_path) != manifest["files"][name]["sha256"]:
             raise RuntimeError(f"Cache checksum mismatch: {file_path}; do not reuse it")
+
+    # One mask record per exact activation probability; a legacy single-record
+    # manifest is migrated in place without renaming its file.
+    records, rewritten = _mask_records(manifest)
+    manifest["files"]["activation_mask"] = records
+    key = _activation_key(cfg.activation_probability)
+    record = records.get(key)
+    mask_path = path / record["path"] if record is not None else paths["activation_mask_path"]
+    if record is not None and mask_path.is_file():
+        if _sha256(mask_path) != record["sha256"]:
+            raise RuntimeError(f"Cache checksum mismatch: {mask_path}; do not reuse it")
+    else:
+        np.save(
+            mask_path,
+            np.load(paths["activation_u_path"], mmap_mode="r") < cfg.activation_probability,
+            allow_pickle=False,
+        )
+        records[key] = _mask_record(mask_path, cfg.activation_probability)
+        rewritten = True
+    if rewritten:
+        _write_manifest(manifest_path, manifest)
+    paths["activation_mask_path"] = mask_path
     return Cache(
         cache_id=cache_id,
         path=path,
