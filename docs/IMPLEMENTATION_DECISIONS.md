@@ -50,3 +50,9 @@
 - **决定**：新增 `verify_scope`，运行开始时拒绝同一数据库里出现其他 `run_id`、`config_id` 或范围外 `m` 的行。**原因/影响**：取自复核实现；配合内容寻址目录，保证"一个目录只属于一次运行"。**批准人**：用户。
 - **决定**：旧数据库（无 `checksum` 列）的 `checkpoints` 表在 `init_database` 中重建。**原因/影响**：检查点只是续跑标记，重建等于强制重算，不会丢失数值。**批准人**：用户。
 - **决定**：正式结果提交进仓库 `results/`，由 `report <run_dir> --publish results` 复制 `exports/` 下的 CSV 与三张汇总图；`code_version()` 的文件指纹排除 `results/`。**原因/影响**：取自复核实现；老师可直接看到交付物；排除 `results/` 是因为发布产物会改变代码指纹，否则每次发布都会让三道关卡失效、形成循环。数据库、`.npy`、缓存仍不提交。**批准人**：用户。
+
+## 三项缺陷修复（2026-12-16）
+
+- **决定**：`report(..., publish=...)` 在创建 `exports/`、写任何导出或复制任何发布文件之前先调用 `verify_run(run_dir)`，校验失败即抛 `RuntimeError`，不创建发布目录、不复制文件；`verify_run` 在 `status == "complete"` 之后追加校验 `manifest["run_id"]` 等于运行目录名、`manifest["cache_path"]` 为非空字符串且是存在的目录，并在连接前确认 `results.sqlite` 存在（避免意外建出空库）；不要求 manifest 的代码指纹与当前工作区一致，历史有效运行仍可校验与发布。相对 cache_path 按运行目录向上两级（项目根）解析，不依赖当前工作目录。**原因/影响**：发布目录 `results/` 是交付物，来源必须先被证明完整且属于该目录；旧作废目录 `artifacts/baseline` 的 `cache_path` 指向 `.npy` 文件，正是被这条检查拒绝的形态。不带 `publish` 的导出行为不变。**批准人**：用户批准的三项缺陷修复。
+- **决定**：`notebooks/phase1_validation.ipynb` 最后一个单元显式加 `--approved`，并用 `rural_sim.runner.default_run_dir('baseline', cfg, cache, range(1, 101))` 按当前代码、配置、缓存与扫描范围算出内容寻址运行目录，先 `verify` 再 `report` 到该目录；倒数第二个 markdown 单元同步说明。**原因/影响**：原单元缺 `--approved` 会被 CLI 拒绝，且 `report` 指向已作废并删除的 `artifacts/baseline`；改后单元可执行且不发布到 `results/`。**批准人**：用户批准的三项缺陷修复。
+- **决定**：阶段一锁定场景几何：`SimulationConfig.area_side_km` 仅接受 10.0、`central_area_km2` 仅接受 20.0，其余参数（`grid_spacing_m`、传播、天线、功率、需求、缓存契约等）仍按原设计自由取值。**原因/影响**：这些几何值此前只在缓存层生效，`core.grid_xy`/`deploy_sites`/`run_deployment` 的 reshape 与 `runner.save_deployment_files` 的图件 extent、中央区矩形仍按 ±5 km、10 km、20 km² 字面量实现；选择锁定而不是把几何透传到核心，是因为阶段一结果与验收值都绑定 10 km × 10 km、20 km²，透传会改动 `core.py` 并使已提交结果的配置哈希与验收基准失效。实现用字段校验器保留 `float` 标注，YAML 整数 10 仍被接受，`configs/base.yaml` 与默认构造的 `resolved_config` 哈希保持 `cd1db356…` 不变。**批准人**：用户批准的三项缺陷修复。

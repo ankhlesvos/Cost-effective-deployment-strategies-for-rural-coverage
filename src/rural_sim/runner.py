@@ -170,14 +170,42 @@ def verify_scope(db, run_id, config_id, m_values):
             raise RuntimeError(f"Unexpected run, config or deployment in {table}")
 
 
+def _resolve_manifest_path(run_dir, value):
+    """Resolve a manifest path against the run's project root instead of the current directory.
+
+    A run directory is laid out as <root>/artifacts/<run_name>, and execute_run stores
+    `str(cache.path)`, which is relative whenever ensure_cache used its default relative root
+    (`artifacts/cache`). A relative value is therefore read as run_dir.parent.parent / value
+    (<root>/artifacts/cache/<id>), so verification does not depend on the caller's cwd; an
+    absolute value is used as written. Nothing is normalised or resolve()d: a path that does
+    not exist, or that a symlink redirects, must fail as recorded rather than be silently
+    re-pointed. run_dir itself may be relative or absolute.
+    """
+    path = Path(value)
+    return path if path.is_absolute() else Path(run_dir).parent.parent / path
+
+
 def verify_run(run_dir):
     """Recompute the scope and every deployment checksum; raise if anything was altered."""
     run_dir = Path(run_dir)
     manifest = json.loads((run_dir/"run_manifest.json").read_text(encoding="utf-8"))
     if manifest.get("status") != "complete":
         raise RuntimeError("Run is not complete")
+    # A directory owns exactly one run: the manifest must name this directory, not another one.
+    if manifest.get("run_id") != run_dir.name:
+        raise RuntimeError(f"Manifest run_id {manifest.get('run_id')!r} does not match directory {run_dir.name!r}")
+    cache_path = manifest.get("cache_path")
+    resolved_cache = (_resolve_manifest_path(run_dir, cache_path)
+                      if isinstance(cache_path, str) and cache_path else None)
+    if resolved_cache is None or not resolved_cache.is_dir():
+        raise RuntimeError(f"Manifest cache_path {cache_path!r} is not an existing cache directory "
+                           f"(resolved to {resolved_cache})")
+    database = run_dir/"results.sqlite"
+    if not database.is_file():
+        # sqlite3.connect would create an empty database instead of reporting the loss.
+        raise RuntimeError(f"Missing results database {database}")
     run_id, config_id = run_dir.name, manifest["config_hash"]
-    with sqlite3.connect(run_dir/"results.sqlite") as db:
+    with sqlite3.connect(database) as db:
         verify_scope(db, run_id, config_id, manifest["m_values"])
         for m in manifest["m_values"]:
             stored = db.execute("SELECT checksum FROM checkpoints WHERE run_id=? AND config_id=? AND m=?",
@@ -337,6 +365,10 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False):
 def report(run_dir, publish=None):
     """Export CSV and figures; with `publish`, copy that exported set into a tracked directory."""
     run_dir = Path(run_dir)
+    if publish:
+        # Publishing is refused before any export or copy: an incomplete, altered or foreign
+        # run must not leave a half-written exports/ directory or a polluted publish target.
+        verify_run(run_dir)
     out = run_dir/"exports"
     out.mkdir(exist_ok=True)
     with sqlite3.connect(run_dir/"results.sqlite") as db:

@@ -1,9 +1,12 @@
 """Deterministic and statistical acceptance cases for phase one."""
+from pathlib import Path
+
 import numpy as np
 import pytest
+from pydantic import ValidationError
 from scipy.special import ndtr
 
-from rural_sim.config import SimulationConfig
+from rural_sim.config import SimulationConfig, load_config
 from rural_sim.core import (coverage_mask, deploy_sites, grid_xy, hata_path_loss_db,
                             mean_ci95, median_probe_power_dbm, scan_summary, simulate_service)
 
@@ -124,3 +127,30 @@ def test_integer_site_order_and_square_grids():
         expected = sorted([(2*c+1-p, 2*r+1-q) for r in range(q) for c in range(p)],
                           key=lambda v: (v[0]**2*q*q+v[1]**2*p*p, v[0], v[1]))[:m]
         assert sorted(map(tuple, integer_xy)) == sorted(expected)
+
+
+def test_phase_one_geometry_is_locked():
+    # Phase one hard-codes the 10 km x 10 km square and the 20 km2 centre in the core, so the
+    # configuration must refuse any other geometry instead of silently simulating a different one.
+    cfg = SimulationConfig()
+    assert cfg.area_side_km == 10.0 and cfg.central_area_km2 == 20.0
+    base = Path(__file__).resolve().parents[1] / "configs" / "base.yaml"
+    loaded = load_config(base)
+    assert loaded.area_side_km == 10.0 and loaded.central_area_km2 == 20.0
+    with pytest.raises(ValidationError, match="10 km"):
+        SimulationConfig(area_side_km=12.0)
+    with pytest.raises(ValidationError, match="20 km"):
+        SimulationConfig(central_area_km2=25.0)
+
+
+def test_phase_one_geometry_is_locked_from_yaml(tmp_path):
+    good = tmp_path / "good.yaml"
+    good.write_text("area_side_km: 10\ncentral_area_km2: 20\n", encoding="utf-8")
+    cfg = load_config(good)
+    assert cfg.area_side_km == 10.0 and cfg.central_area_km2 == 20.0
+    for name, text in [("side.yaml", "area_side_km: 12.0\n"),
+                       ("centre.yaml", "central_area_km2: 25.0\n")]:
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ValidationError):
+            load_config(path)

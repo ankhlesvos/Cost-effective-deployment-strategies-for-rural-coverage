@@ -21,12 +21,17 @@ $env:PYTHONPATH = "$PWD\src"
 也可在 Notebook 中调用 `rural_sim.cli.main([...])`；核心算法只在 `src/rural_sim/` 中定义。
 完整扫描必须显式加 `--approved`；运行目录名默认由「代码指纹 + 配置 + 缓存 + 扫描范围」的哈希生成（`artifacts/<mode>-<哈希>`），
 代码或配置一改就落到新目录，不会覆盖或作废旧结果。`--run-dir` 仍可手动指定。
+`notebooks/phase1_validation.ipynb` 的最后一个单元同样显式加 `--approved`，并用 `default_run_dir(...)` 算出运行目录后再 `verify`、`report`，不手写目录名。
+
+`report --publish` 在导出与复制之前先执行 `verify_run`：运行不完整、被改动或清单与目录不符时直接拒绝，
+不会创建 `exports/` 或写入发布目录；不带 `--publish` 的导出行为不变。
 
 `requirements.txt` 是安装范围，`requirements.lock.txt` 是实际安装版本的冻结结果。
 
 ## 关卡与结果
 
 - 任一验收失败会阻止正式扫描；不得自动修改公式或文档参考值。
+- 阶段一固定 10 km × 10 km、中央 20 km² 场景；`area_side_km`、`central_area_km2` 取其他值会被配置校验拒绝。
 - smoke 使用 M=1/4/16/64、快照 0–1，不用于正式结论。
 - 网格复核比较 100 m/50 m 理论阴影概率，只生成选定分辨率的阴影缓存。
 - `artifacts/<run_id>/results.sqlite` 是正式数值源；`exports/` 中 CSV 为导出。

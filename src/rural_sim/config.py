@@ -7,7 +7,12 @@ from typing import Literal
 
 import numpy as np
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
+
+# 阶段一固定场景几何：core.grid_xy / deploy_sites / run_deployment 与 runner 的导出图件
+# 都按字面量 ±5 km、10 km 边长和 20 km² 中央区实现，因此只有这一组几何能被真正执行。
+PHASE1_AREA_SIDE_KM = 10.0
+PHASE1_CENTRAL_AREA_KM2 = 20.0
 
 
 class SimulationConfig(BaseModel):
@@ -39,6 +44,27 @@ class SimulationConfig(BaseModel):
     noise_spectral_density_dbm_hz: float = -174.0
     noise_figure_db: float = Field(default=7.0, ge=0)
     shadow_std_db: float = Field(default=6.0, ge=0)
+
+    @field_validator("area_side_km")
+    @classmethod
+    def lock_phase1_area_side(cls, value: float) -> float:
+        # YAML 里的整数 10 已被 pydantic 规范成 float 10.0，这里只做取值锁定。
+        if value != PHASE1_AREA_SIDE_KM:
+            raise ValueError(
+                f"阶段一仅支持 10 km × 10 km 场景：area_side_km 必须为 {PHASE1_AREA_SIDE_KM}，"
+                f"收到 {value}"
+            )
+        return value
+
+    @field_validator("central_area_km2")
+    @classmethod
+    def lock_phase1_central_area(cls, value: float) -> float:
+        if value != PHASE1_CENTRAL_AREA_KM2:
+            raise ValueError(
+                f"阶段一仅支持中央 20 km² 场景：central_area_km2 必须为 {PHASE1_CENTRAL_AREA_KM2}，"
+                f"收到 {value}"
+            )
+        return value
 
     @model_validator(mode="after")
     def validate_geometry(self) -> SimulationConfig:
