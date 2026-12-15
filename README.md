@@ -1,47 +1,24 @@
 # 农村覆盖仿真：阶段一
 
-仅实现规范 §13.1 的 S1 基线：40 W 全向、30 m、规则布站、5% 活跃、30 Mbps、`active_only`、最近站关联。正式结果固定 M=1…100、R=120。功耗与成本留待阶段四，实际扇区负载已保存供复用。
+项目按 `simulation_design_overview.md` 的统一实现规范，比较农村蜂窝基站的低成本部署策略。当前只实现规范 §13.1 的**阶段一 S1 基线**：40 W 全向天线、30 m 塔高、规则布站、5% 活跃率、30 Mbps 需求、仅活动扇区产生干扰、最近站关联，扫描站数 M=1…100，每档 120 个快照。功耗与成本分析留待阶段四，但每个扇区的实际负载已随结果保存，阶段四可直接复用而无需重跑无线仿真。
 
-## 环境与复现
+规范尚未获老师批准，本项目的结果属于草案结果，**不得表述为已批准结论**。
 
-依赖已由用户用 `--no-cache-dir` 安装；锁文件来自实测环境。本机 `PYTHONSAFEPATH` 隔离当前目录，因此显式设置 `PYTHONPATH`，无需另装 setuptools。
+## 从哪里看起
 
-```powershell
-$env:PYTHONUTF8 = "1"
-$env:MPLCONFIGDIR = "$PWD\artifacts\mplconfig"
-$env:PYTHONPATH = "$PWD\src"
-.venv\Scripts\python.exe -m rural_sim.cli validate --config configs/base.yaml
-.venv\Scripts\python.exe -m rural_sim.cli smoke
-.venv\Scripts\python.exe -m rural_sim.cli grid-review
-.venv\Scripts\python.exe -m rural_sim.cli run --experiment baseline --resume --approved
-.venv\Scripts\python.exe -m rural_sim.cli verify artifacts/baseline-<20 位哈希>
-.venv\Scripts\python.exe -m rural_sim.cli report artifacts/baseline-<20 位哈希> --publish results
-```
+| 想了解 | 看 |
+| --- | --- |
+| 科学模型、验收用例、工程合同 | [`simulation_design_overview.md`](simulation_design_overview.md)（§1–§12 为唯一权威；§13 为工程合同） |
+| 实现过程中做出的每个决定及理由 | [`docs/IMPLEMENTATION_DECISIONS.md`](docs/IMPLEMENTATION_DECISIONS.md) |
+| 如何在本机运行、关卡顺序、运行目录结构 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) |
+| 交给 AI 继续开发时的边界与易错点 | [`AI_ONBOARDING_GUIDE.md`](AI_ONBOARDING_GUIDE.md) |
 
-也可在 Notebook 中调用 `rural_sim.cli.main([...])`；核心算法只在 `src/rural_sim/` 中定义。
-完整扫描必须显式加 `--approved`；运行目录名默认由「代码指纹 + 配置 + 缓存 + 扫描范围」的哈希生成（`artifacts/<mode>-<哈希>`），
-代码或配置一改就落到新目录，不会覆盖或作废旧结果。`--run-dir` 仍可手动指定。
-`notebooks/phase1_validation.ipynb` 的最后一个单元同样显式加 `--approved`，并用 `default_run_dir(...)` 算出运行目录后再 `verify`、`report`，不手写目录名。
+代码在 `src/rural_sim/`：`config.py`（Pydantic 配置与接收门限）、`cache.py`（随机输入缓存）、`core.py`（传播、关联、SINR 与资源分配）、`runner.py`（SQLite、检查点、校验与导出）、`cli.py`（命令行）。`tests/` 是验收用例，`configs/base.yaml` 是基准配置。
 
-`report --publish` 在导出与复制之前先执行 `verify_run`：运行不完整、被改动或清单与目录不符时直接拒绝，
-不会创建 `exports/` 或写入发布目录；不带 `--publish` 的导出行为不变。
+## 结果在哪
 
-`requirements.txt` 是安装范围，`requirements.lock.txt` 是实际安装版本的冻结结果。
+正式结果在 [`results/`](results/README.md)：M=1…100 的逐快照数据、汇总曲线、M95 判定和三张汇总图，由 `report --publish results` 从运行目录导出，与该目录的 `exports/` 逐字节相同。每份 CSV 自带 `run_id` 与 `config_id`，可回溯到运行清单与缓存 manifest。
 
-## 关卡与结果
+当前结果摘要（草案）：面积覆盖 M95 = 9，人口覆盖 M95 = 8；忙时满意率未达 95%，峰值 0.384（M=62）。注意面积覆盖曲线**非单调**——M=9 恰为完整 3×3 网格，M=10 变为 4×3 网格后边格覆盖回落——因此 M95 = 9 不表示"M ≥ 9 全部达标"，逐点数值见 `results/summary.csv`。
 
-- 任一验收失败会阻止正式扫描；不得自动修改公式或文档参考值。
-- 阶段一固定 10 km × 10 km、中央 20 km² 场景；`area_side_km`、`central_area_km2` 取其他值会被配置校验拒绝。
-- smoke 使用 M=1/4/16/64、快照 0–1，不用于正式结论。
-- 网格复核比较 100 m/50 m 理论阴影概率，只生成选定分辨率的阴影缓存。
-- `artifacts/<run_id>/results.sqlite` 是正式数值源；`exports/` 中 CSV 为导出。
-- `exports/summary.csv` 另含派生列 `population_minus_area_*`、`idle_fraction`、`mean_throughput_mbps`。
-- `exports/scan_summary.csv` 的 `first_threshold_neighbourhood` 给出 M95 邻域的 95% 区间及是否与 M95 重叠。
-- 每个 M 的二值覆盖图、概率图与 `.npy` 在 `coverage/Mxxx/`。
-- 每个 M 写入 `checkpoints.checksum`（该 M 全部行 + 两张覆盖矩阵的 SHA256）；续跑与 `verify` 会重算，
-  行或矩阵被改动即判为损坏并重算该 M；`verify_scope` 拒绝同一目录里出现其他运行、配置或 M 的行。
-- `run_manifest.json`、`resolved_config.json` 与缓存 manifest 绑定代码、配置、种子和随机流。
-- `reference/s1_crosscheck/` 保存独立复核实现（分支 `feature/phase1-crosscheck`）发布的数值，`tests/test_crosscheck.py` 用它做回归比对。
-- `results/` 提交正式扫描导出的 CSV 与三张汇总图（`report --publish results`），与运行目录的 `exports/` 逐字节相同。
-
-缓存、`artifacts/` 下的运行结果和 `.venv` 均不提交 Git。规范尚未获老师批准，结果不得表述为已批准结论。实现决定见 [docs/IMPLEMENTATION_DECISIONS.md](docs/IMPLEMENTATION_DECISIONS.md)。
+运行目录、缓存与 `.venv/` 不提交 Git；`tests/test_crosscheck.py` 用 `reference/s1_crosscheck/` 保存的独立复核实现数值做回归比对，核心算法一旦改动即会失败。

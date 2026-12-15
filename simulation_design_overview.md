@@ -623,7 +623,7 @@ notebooks/        验证、展示与分析，只调用核心包
 | :--- | :--- | :--- | :--- | :--- |
 | `population` | 居民坐标 | (1000, 2)，km，float64 | `residents.npy` | 16 KB |
 | `activation` | 活跃判定用均匀数 $u_{t,i}$ | (120, 1000)，float64 | `activation_u.npy` | 960 KB |
-| `activation`（派生） | 5% 活跃掩码 $u_{t,i}<0.05$ | (120, 1000)，bool | `activation_a005.npy` | 120 KB |
+| `activation`（派生） | 活跃掩码 $u_{t,i}<\alpha_{\rm act}$ | (120, 1000)，bool | `activation_p<α>.npy`，如 `activation_p0.05.npy` | 120 KB |
 | `resident_shadow` | 居民位置阴影 | (120, 100, 1000)，dB，float64 | `shadow_residents.npy` | 96 MB |
 | `grid_shadow`（100 m） | 网格位置阴影 | (120, 100, 10000)，dB，float64 | `shadow_grid_100m.npy` | 960 MB |
 | `grid_shadow`（50 m） | 网格位置阴影 | (120, 100, 40000)，dB，float64 | `shadow_grid_50m.npy` | 约 3.84 GB |
@@ -637,6 +637,7 @@ notebooks/        验证、展示与分析，只调用核心包
 - 网格位置 ID 固定为 `location_id = j * n + i`（$i$ 沿 x、$j$ 沿 y），与 §5.2 中 `meshgrid(..., indexing="xy")` 后 `ravel()` 的行优先顺序一致。
 - `manifest.json` 记录：主种子、各子流名称与派生方式、数组形状、生成顺序、NumPy 版本、文件校验值。
 - **激活抽样采用嵌套方式**：`activation` 流为每个快照生成 (120, 1000) 的均匀数 $u_{t,i}$，判定 $u_{t,i}<\alpha_{\rm act}$。三档活跃率共享同一组 $u$，$\alpha$ 大者的活跃集合包含（可能相等）$\alpha$ 小者，满足 §7 的配对要求，切换活跃率无需重抽。
+- **[实施修订 2026-12-16]** 掩码文件名用 `repr(float(α))` 作精确键（`activation_p0.05.npy`、`activation_p0.0504.npy`），不做任何取整；缓存 manifest 的 `files["activation_mask"]` 是以该键为索引的多记录字典，每种活跃率一条，各自带 SHA256。这是为了修复旧命名 `activation_a005.npy` 会把 0.05 与 0.0504 舍入到同一文件、互相覆盖的缺陷；随机数组不重抽，旧文件保留。
 - 改变网格分辨率只重新生成 `grid_shadow`，`resident_shadow` 不变。改变快照数、站点槽位上限或居民数量须生成新缓存版本并使不兼容的旧结果失效；同形状前缀可在测试验证后复用。
 - **50 m 与 100 m 的 `location_id` 含义不同（10000 点 vs 40000 点），不得按 ID 对齐两种网格的阴影**；v8 不声称两者具有空间配对。50 m 网格使用与 100 m 相同的根流路径重新初始化。
 
@@ -710,14 +711,17 @@ $p\cdot q>M$ 时需删除多余站点。把 §6.1 的"同距按坐标字典序"�
 pytest
 rural-sim validate --config configs/base.yaml
 rural-sim smoke
-rural-sim run --experiment baseline --resume
+rural-sim run --experiment baseline --resume --approved
 rural-sim report artifacts/<run_id>
 ```
 
 - `baseline` 即 §7 实验 (a)。
+- **[实施修订 2026-12-16]** 完整扫描必须显式加 `--approved`；缺失时直接退出，不启动。授权与"可运行"分离：前三条关卡只证明代码可以跑，`--approved` 才表示同意执行完整扫描。
 - `smoke` 用 $M=1,4,16,64$ 与 `snapshot_id` 0–1（读取同一缓存），只做端到端检查，不用于正式结论。
 - `report` 只导出 CSV 与图，不写正式报告。
 - 结果写入 `artifacts/<run_id>/`，含完整配置、代码版本、依赖版本、种子、配置哈希与完成状态。
+  **[实施修订 2026-12-16]** `run_id` 默认由 `sha256(模式, 配置哈希, cache_id, 代码指纹, M 范围, 快照数)[:20]` 生成，目录形如 `artifacts/baseline-<20 位哈希>`；代码或配置一改即落到新目录，旧目录不覆盖、不作废。`--run-dir` 可手动指定。
+- **[实施修订 2026-12-16]** `validate`、`grid-review`、`smoke` 的通过记录各自保存运行时的源码内容哈希与 git 状态；`run` 启动前要求三者均与当前工作区一致，否则拒绝。因此任何被 Git 跟踪的文件改动后，都要按顺序重跑这三条。
 - 以 `(config_id, m)` 为检查点单位；数据库事务与文件临时写入后原子重命名，全部数据与图件验证后标完成；`--resume` 仅跳过完整部署，失败或未完成者重算，避免重复行。
 - **代码版本以 git 为准**：运行开始时记录 `git rev-parse HEAD` 与 `git status --porcelain`（有未提交改动时另记改动文件清单的哈希）。`--resume` 时若 HEAD 不同、或未提交改动与上次不一致，则旧检查点失效；配置哈希、缓存校验值或站点槽位上限变化同样使其失效。
 - 部分配置失败时保留成功结果，但整个运行标记为未完成。
