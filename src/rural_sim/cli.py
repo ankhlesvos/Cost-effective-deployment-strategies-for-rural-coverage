@@ -36,9 +36,9 @@ SMOKE_SNAPSHOTS = [0, 1]
 GRID_REVIEW_M = [1, 4, 16, 64]
 GRID_REVIEW_GRIDS_M = [100.0, 50.0]
 GRID_REVIEW_TOLERANCE = 0.01
-GRID_REVIEW_RULE = ("stage3-expanded-v1: 50 m if any |100 m - 50 m theoretical area coverage| "
+GRID_REVIEW_RULE = ("stage3-expanded-v2: 50 m if any |100 m - 50 m theoretical area coverage| "
                     "> 0.01, else 100 m; an existing 50 m decision is never downgraded")
-GRID_REVIEW_CONFIG_COUNT = 13  # twelve Stage-2 radio configurations plus Lloyd
+
 
 
 class GridReviewConfig(NamedTuple):
@@ -82,6 +82,14 @@ GRID_REVIEW_CONFIGS = [
 ]
 
 
+GRID_REVIEW_CONFIGS.extend(
+    GridReviewConfig(f"{scheme}-classic", {"scheme": scheme, "propagation": "classic",
+                                          "transmit_power_w": 120.0 if scheme == "S2" else 40.0})
+    for scheme in ("S1", "S2", "S3")
+)
+GRID_REVIEW_CONFIG_COUNT = len(GRID_REVIEW_CONFIGS) + 2  # Lloyd for both populations
+
+
 class ExperimentEntry(NamedTuple):
     name: str
     overrides: dict
@@ -118,6 +126,12 @@ EXPERIMENTS = {
                               ("act0.05", {"activation_probability": 0.05}),
                               ("act0.10", {"activation_probability": 0.10}),
                                ("rate50", {"required_rate_bps": 50e6})], SMALL_M),
+    "population": [ExperimentEntry(f"{layout}-{placement}",
+                                   {"population_layout": layout, "placement": placement}, SMALL_M)
+                   for layout in ("80_20", "uniform") for placement in ("Grid", "Lloyd")],
+    "propagation": _factor_entries(["S1", "S2", "S3"],
+                                   [(law, {"propagation": law}) for law in ("karlsson", "classic")],
+                                   SMALL_M),
     "placement": [ExperimentEntry("Grid", {}, list(range(1, 101))),
                   ExperimentEntry("Lloyd", {"placement": "Lloyd"}, list(range(1, 101)))],
 }
@@ -145,13 +159,21 @@ def run_cache(cfg, root="artifacts/cache"):
     return ensure_cache(cfg, Path(root))
 
 
+def _check_shared_streams(files):
+    for name in ("activation_u", "resident_shadow", "grid_shadow"):
+        if len({record[name]["sha256"] for record in files}) > 1:
+            raise RuntimeError(f"Unpaired random input: {name}")
+
+
 def _prepare_entries(experiment, base, variant):
     prepared = []
     for entry, cfg in experiment_entries(experiment, base, variant):
         cache = run_cache(cfg)
         prepared.append((entry, cfg, cache))
     cache_ids = {cache.cache_id for _, _, cache in prepared}
-    if len(cache_ids) != 1:
+    if experiment == "population":
+        _check_shared_streams([cache.manifest["files"] for _, _, cache in prepared])
+    elif len(cache_ids) != 1:
         raise RuntimeError(f"Stage-2 entries must share one cache; got {sorted(cache_ids)}")
     return prepared
 
@@ -182,7 +204,7 @@ def _check_run_gates(experiment, variant, cfg, cache):
 
     resolution_path = Path("artifacts/grid_review/grid_resolution.json")
     review = json.loads(resolution_path.read_text(encoding="utf-8")) if resolution_path.exists() else {}
-    # The frozen resolution comes from the expanded 12-configuration review and is
+    # The frozen resolution comes from the expanded review and is
     # shared by every scheme, tower height, association rule and bandwidth.
     expected_rows = GRID_REVIEW_CONFIG_COUNT * len(GRID_REVIEW_M)
     if (review.get("selected_grid_spacing_m") != cfg.grid_spacing_m
@@ -228,6 +250,14 @@ _PAIRED_METRICS = {
 
 def _paired_design(experiment):
     """Comparison triples for one experiment, resolved against its variants."""
+    if experiment == "population":
+        return [(f"{a}-minus-{b}", a, b, _PAIRED_METRICS["three"]) for a, b in
+                [("uniform-Grid", "80_20-Grid"), ("uniform-Lloyd", "80_20-Lloyd"),
+                 ("uniform-Lloyd", "uniform-Grid"), ("80_20-Lloyd", "80_20-Grid")]]
+    if experiment == "propagation":
+        return [(f"{scheme}-classic-karlsson", f"{scheme}-classic", f"{scheme}-karlsson",
+                 _PAIRED_METRICS["three"] + ["failure_interference", "failure_resources"])
+                for scheme in ("S1", "S2", "S3")]
     if experiment == "power_sector":
         return [(label, left, right, _PAIRED_METRICS["three"])
                 for label, left, right in [("S2-S1", "S2", "S1"), ("S3-S2", "S3", "S2"),
@@ -266,6 +296,11 @@ def _comparison_summary(run_dir, expected_hash):
         loads = pd.read_sql_query("SELECT m,snapshot_id,sector_id,is_active,load_fraction "
                                   "FROM loads ORDER BY m,snapshot_id,sector_id", db)
         thresholds = pd.read_sql_query("SELECT * FROM scan_summary ORDER BY metric", db)
+    audit = [row for m in summary.m
+             for row in json.loads((Path(run_dir)/"coverage"/f"M{m:03d}"/"coverage_audit.json").read_text())]
+    columns = ["m", "snapshot_id", "area_digest", "population_digest"]
+    snapshots = snapshots.merge(pd.DataFrame(audit)[columns], on=["m", "snapshot_id"], how="left",
+                                validate="one_to_one")
     return summary, snapshot_frame(snapshots, loads), loads, thresholds
 
 
@@ -452,12 +487,14 @@ def compare_experiment(experiment, base=None, run_dirs=None, artifacts_root=Path
                     for entry, cfg in entries}
     results, rows, snapshots, all_loads, all_thresholds = {}, [], {}, {}, {}
     placement_lloyd = None
+    manifests = []
     for entry, cfg in entries:
         if entry.variant not in run_dirs:
             raise RuntimeError(f"Missing completed run for {experiment}/{entry.variant}: {run_dirs.get(entry.variant)}")
         run_dir = Path(run_dirs[entry.variant])
         summary, snapshot, loads, thresholds = _comparison_summary(
             run_dir, resolved_config(cfg)["config_hash"])
+        manifests.append(json.loads((run_dir/"run_manifest.json").read_text()))
         results[entry.variant] = summary
         snapshots[entry.variant] = snapshot
         all_loads[entry.variant] = loads
@@ -485,21 +522,38 @@ def compare_experiment(experiment, base=None, run_dirs=None, artifacts_root=Path
                 rows.extend({"variant": "Lloyd_mean", "m": int(row.m), "metric": metric,
                              "mean": getattr(row, mean), "ci95_half_width": getattr(row, ci),
                              "n": int(getattr(row, n))} for row in mean_summary.itertuples())
+    if len({(tuple(item["m_values"]), tuple(item["snapshot_ids"] or range(item["snapshot_count"])))
+            for item in manifests}) > 1:
+        raise RuntimeError("Unpaired M or snapshot IDs")
+    _check_shared_streams([item["cache_files"] for item in manifests])
+    if experiment != "population" and len({item["cache_id"] for item in manifests}) > 1:
+        raise RuntimeError("Comparison requires one shared cache")
+    invariance = _validate_coverage(experiment, snapshots)
     out = Path(artifacts_root) / f"{experiment}-compare"
     out.mkdir(parents=True, exist_ok=True)
     frame = pd.DataFrame(rows, columns=["variant", "m", "metric", "mean", "ci95_half_width", "n"])
-    frame.to_csv(out / f"compare_{experiment}.csv", index=False)
+    frame.to_csv(out / f"compare_{experiment}.csv", index=False, lineterminator="\n")
+    from .diagnostics import export_diagnostics
+    export_diagnostics(experiment, {entry.variant: (Path(run_dirs[entry.variant]), cfg)
+                                    for entry, cfg in entries}, out)
     _long_table(experiment, snapshots, all_loads, out)
     _threshold_table(all_thresholds, out)
     _load_distribution(all_loads, out)
     _comparison_figure(experiment, results, out)
-    _paired_exports(experiment, snapshots, out)
+    _paired_exports(experiment, snapshots, out, invariance)
     if placement_lloyd is not None:
         trial_summary, trial_snapshots, trial_loads, trials = placement_lloyd
         _lloyd_trial_diagnostics(trial_summary, trial_snapshots, trial_loads, trials).to_csv(
             out / "lloyd_trial_diagnostics.csv", index=False)
         _placement_mean_exports(snapshots["Grid"], trial_summary, trial_snapshots,
                                 trial_loads, out)
+    if experiment == "placement":
+        from .publication import write_manifest
+        names = ["compare_placement.csv", "compare_placement.png", "domain.csv",
+                 "load_distribution.csv", "long_placement.csv", "thresholds.csv"]
+        if placement_lloyd is not None:
+            names += ["lloyd_trial_diagnostics.csv", "paired_differences.csv", "periphery.csv"]
+        write_manifest(out, names)
     return out
 
 
@@ -595,7 +649,7 @@ def _load_distribution(all_loads, out):
     frame.to_csv(out / "load_distribution.csv", index=False)
 
 
-def _paired_exports(experiment, snapshots, out):
+def _paired_exports(experiment, snapshots, out, invariance):
     """Write paired_differences.csv (and coverage_invariance.csv where defined)."""
     # A partial comparison (some variants not run yet) exports only complete pairs
     # instead of failing or inventing the missing side.
@@ -613,18 +667,26 @@ def _paired_exports(experiment, snapshots, out):
             row["paired_unit"] = "snapshot"
     if rows:
         pd.DataFrame(rows, columns=columns).to_csv(out / "paired_differences.csv", index=False)
-    pairs = _coverage_invariance_design(experiment)
-    if pairs:
-        invariance = [coverage_invariance_rows(f"{scheme}-{left}-{right}", snapshots[f"{scheme}-{left}"],
-                                               snapshots[f"{scheme}-{right}"], check_rate=check_rate)
-                      for scheme in ["S1", "S2", "S3"]
-                      for left, right, check_rate in pairs
-                      if f"{scheme}-{left}" in snapshots and f"{scheme}-{right}" in snapshots]
+    if _coverage_invariance_design(experiment):
         # A partial comparison may leave every intended pair incomplete: still
         # publish the contract's header so a reader sees "no pairs yet" rather
         # than an unreadable 2-byte file.
         pd.DataFrame(invariance, columns=COVERAGE_INVARIANCE_COLUMNS).to_csv(
             out / "coverage_invariance.csv", index=False)
+
+
+def _validate_coverage(experiment, snapshots):
+    rows = []
+    for scheme in ("S1", "S2", "S3"):
+        for left, right, check in _coverage_invariance_design(experiment):
+            a, b = f"{scheme}-{left}", f"{scheme}-{right}"
+            if a in snapshots and b in snapshots:
+                row = coverage_invariance_rows(f"{a}-{right}", snapshots[a], snapshots[b],
+                                               check_rate=check)
+                if check and not (row["area_identical"] and row["population_identical"]):
+                    raise RuntimeError(f"Pointwise coverage mismatch: {a} versus {b}")
+                rows.append(row)
+    return rows
 
 
 def _coverage_invariance_design(experiment):
@@ -685,10 +747,22 @@ def _run_experiment(args, base):
     return run_dirs
 
 
+def acceptance_diagnostics():
+    from .core import simulate_service
+    rows = []
+    for case, active in [("partial", [True, True]), ("idle", [True, False])]:
+        result = simulate_service(active, [True, True], [0, 1], [[3, 2], [1, 126]], 1)
+        for i, load in enumerate(result.loads):
+            rows.append({"case": case, "sector": i, "candidate_count": int(result.candidate_counts[i]),
+                         "active": bool(result.is_active[i]), "load": float(load)})
+    return rows
+
+
 def validate(config_path):
     Path("artifacts/validation").mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-m", "pytest", "-q", "--junitxml=artifacts/validation/acceptance.xml"]
     with open("artifacts/validation/acceptance.log", "w", encoding="utf-8") as log:
+        print(json.dumps(acceptance_diagnostics()), file=log, flush=True)
         result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=False)
     print(Path("artifacts/validation/acceptance.log").read_text(encoding="utf-8"))
     if result.returncode:
@@ -697,7 +771,7 @@ def validate(config_path):
     status = {"passed": True, "config_hash": resolved_config(load_config(config_path))["config_hash"],
               "code": code_version()}
     Path("artifacts/validation/status.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
-    print("阶段一/二验收通过（当前代码与配置）")
+    print("回归测试通过（当前代码与配置）")
 
 
 def grid_review_config(base, spec):
@@ -707,7 +781,7 @@ def grid_review_config(base, spec):
 
 
 def grid_review_rows(base):
-    """Thirteen configurations x four M, including the minimum-J Lloyd sites."""
+    """Review each distinct radio geometry, including both minimum-J Lloyd layouts."""
     from .lloyd import plan_lloyd_trials
     rows = []
     for spec in GRID_REVIEW_CONFIGS:
@@ -725,20 +799,24 @@ def grid_review_rows(base):
                          "theoretical_area_50m": coverage[50.0],
                          "absolute_difference": abs(coverage[100.0] - coverage[50.0]),
                          "config_hash": resolved_config(cfg)["config_hash"]})
-    for m in GRID_REVIEW_M:
-        trials = plan_lloyd_trials(m, _residents(base), base.master_seed)
-        chosen = next(trial for trial in trials if trial["chosen"])
-        lloyd_cfg = grid_review_config(base, GridReviewConfig("Lloyd", {"placement": "Lloyd"}))
-        coverage = {grid: theoretical_area_coverage(chosen["final_xy"], lloyd_cfg, grid / 1000.0)
-                    for grid in GRID_REVIEW_GRIDS_M}
-        rows.append({"config": "S1-Lloyd-30Mbps-h30", "scheme": base.scheme, "placement": "Lloyd",
-                     "association_rule": base.association_rule,
-                     "base_station_height_m": float(base.base_station_height_m),
-                     "required_rate_bps": float(base.required_rate_bps), "m": int(m),
-                     "theoretical_area_100m": coverage[100.0], "theoretical_area_50m": coverage[50.0],
-                     "absolute_difference": abs(coverage[100.0] - coverage[50.0]),
-                     "chosen_trial": chosen["trial_id"], "J": chosen["J"],
-                     "config_hash": resolved_config(lloyd_cfg)["config_hash"]})
+    for layout in ("80_20", "uniform"):
+        spec = GridReviewConfig("Lloyd", {"placement": "Lloyd", "population_layout": layout})
+        cfg = grid_review_config(base, spec)
+        residents = _residents(cfg)
+        for m in GRID_REVIEW_M:
+            trials = plan_lloyd_trials(m, residents, cfg.master_seed)
+            chosen = next(trial for trial in trials if trial["chosen"])
+            coverage = {grid: theoretical_area_coverage(chosen["final_xy"], cfg, grid / 1000.0)
+                        for grid in GRID_REVIEW_GRIDS_M}
+            label = "S1-Lloyd-30Mbps-h30" if layout == "80_20" else "S1-Lloyd-uniform"
+            rows.append({"config": label, "scheme": cfg.scheme, "placement": "Lloyd",
+                         "association_rule": cfg.association_rule,
+                         "base_station_height_m": float(cfg.base_station_height_m),
+                         "required_rate_bps": float(cfg.required_rate_bps), "m": int(m),
+                         "theoretical_area_100m": coverage[100.0], "theoretical_area_50m": coverage[50.0],
+                         "absolute_difference": abs(coverage[100.0] - coverage[50.0]),
+                         "chosen_trial": chosen["trial_id"], "J": chosen["J"],
+                         "config_hash": resolved_config(cfg)["config_hash"]})
     return rows
 
 

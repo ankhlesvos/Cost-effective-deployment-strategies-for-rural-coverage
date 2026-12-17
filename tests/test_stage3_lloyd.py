@@ -406,9 +406,9 @@ def test_lloyd_seed_hash_and_stage3_contract_drift():
     assert spec["lloyd_max_iterations"] == LLOYD_MAX_ITERATIONS
     assert spec["lloyd_tolerance_km"] == LLOYD_TOLERANCE_KM
     assert spec["planning_grid_m"] == PLANNING_GRID_KM * 1000
-    assert spec["grid_review"]["row_count"] == GRID_REVIEW_CONFIG_COUNT * len(GRID_REVIEW_M) == 52
+    assert spec["grid_review"]["row_count"] == GRID_REVIEW_CONFIG_COUNT * len(GRID_REVIEW_M) == 68
     rows = grid_review_rows(load_config(Path(__file__).resolve().parents[1] / "configs/base.yaml"))
-    assert len(rows) == 52
+    assert len(rows) == 68
 
 
 def test_legacy_grid_without_lloyd_tables_verifies_and_lloyd_missing_table_fails(tmp_path):

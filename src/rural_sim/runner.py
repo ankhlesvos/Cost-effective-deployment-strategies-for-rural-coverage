@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import platform
 import importlib.metadata
 import json
 from pathlib import Path
@@ -18,7 +19,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from .config import resolved_config
+from .config import SimulationConfig, resolved_config
 from .core import mean_ci95, run_deployment, scan_summary
 from .lloyd import LLOYD_TRIALS
 
@@ -88,9 +89,17 @@ def coverage_invariance_rows(comparison, left, right, key=PAIRED_KEY, check_rate
     a pair is exempt and the row reports ``exempt=True`` instead of a verdict.
     (Bandwidth stays fixed at 20 MHz; only the required rate moves the threshold.)
     """
-    merged = left[key + ["area_coverage", "population_coverage"]].merge(
-        right[key + ["area_coverage", "population_coverage"]], on=key, how="inner",
-        suffixes=("_left", "_right"))
+    columns = key + ["area_coverage", "population_coverage"]
+    if check_rate:
+        columns += ["area_digest", "population_digest"]
+    for frame in (left, right):
+        if (frame.empty or not set(columns) <= set(frame) or frame[columns].isna().any().any()
+                or frame.duplicated(key).any()):
+            raise ValueError("Missing or duplicate pointwise coverage evidence")
+    merged = left[columns].merge(right[columns], on=key, how="outer", indicator=True,
+                                 validate="one_to_one", suffixes=("_left", "_right"))
+    if not merged["_merge"].eq("both").all():
+        raise ValueError("Coverage frame keys differ")
     if not check_rate:
         return {"comparison": comparison, "common_snapshots": int(len(merged)),
                 "exempt": True, "area_identical": None, "population_identical": None,
@@ -100,8 +109,8 @@ def coverage_invariance_rows(comparison, left, right, key=PAIRED_KEY, check_rate
     population = np.abs(merged.population_coverage_left.to_numpy(float)
                         - merged.population_coverage_right.to_numpy(float))
     return {"comparison": comparison, "common_snapshots": int(len(merged)), "exempt": False,
-            "area_identical": bool(len(area) and np.all(area == 0.0)),
-            "population_identical": bool(len(population) and np.all(population == 0.0)),
+            "area_identical": bool(np.all(area == 0.0) and merged.area_digest_left.eq(merged.area_digest_right).all()),
+            "population_identical": bool(np.all(population == 0.0) and merged.population_digest_left.eq(merged.population_digest_right).all()),
             "max_area_difference": float(area.max()) if len(area) else None,
             "max_population_difference": float(population.max()) if len(population) else None}
 
@@ -258,6 +267,45 @@ def code_version():
             "content_sha256": content_sha256}
 
 
+def dependency_versions():
+    packages = ("numpy", "scipy", "pandas", "matplotlib", "pyyaml", "pydantic", "pytest")
+    return {"python": platform.python_version(),
+            **{name: importlib.metadata.version(name) for name in packages}}
+
+
+def frame_ids(ids, count):
+    values = list(range(count) if ids is None else ids)
+    if (not values or any(isinstance(i, bool) or not isinstance(i, (int, np.integer))
+                          or not 0 <= i < count for i in values)
+            or values != sorted(set(values)) or values[0] != 0):
+        raise ValueError("Expected increasing unique snapshot IDs including t=0 within cache")
+    return list(map(int, values))
+
+
+def verify_keys(db, run_id, config_id, m, ids, sectors_per_site):
+    def keys(table, columns):
+        return set(db.execute(f"SELECT {columns} FROM {table} WHERE run_id=? AND config_id=? AND m=?",
+                              (run_id, config_id, m)))
+    sectors = {(3*i+j, i, j) for i in range(m) for j in range(sectors_per_site)}
+    if (keys("sites", "site_slot") != {(i,) for i in range(m)}
+            or keys("sectors", "sector_id,site_slot,local_id") != sectors
+            or keys("snapshots", "snapshot_id") != {(t,) for t in ids}
+            or keys("loads", "snapshot_id,sector_id") != {(t,b) for t in ids for b,_,_ in sectors}
+            or keys("summary", "m") != {(m,)}):
+        raise RuntimeError(f"Corrupt M={m}: incomplete deployment keys")
+
+
+def scan_rows(db, run_id, config_id):
+    rows = db.execute("SELECT m,area_mean,area_ci95_half_width,population_mean,population_ci95_half_width,"
+                      "satisfaction_mean,satisfaction_ci95_half_width FROM summary "
+                      "WHERE run_id=? AND config_id=? ORDER BY m", (run_id, config_id)).fetchall()
+    for metric, idx in [("area_coverage", 1), ("population_coverage", 3), ("user_satisfaction", 5)]:
+        result = scan_summary([r[idx] for r in rows], m_values=[r[0] for r in rows])
+        yield (run_id, config_id, metric, result["m95"], result["peak"], result["peak_m"],
+               int(result["reached"]), result["scanned_m_min"], result["scanned_m_max"],
+               json.dumps(threshold_neighbourhood(rows, idx, idx+1, result["m95"])))
+
+
 def default_run_dir(mode, cfg, cache, m_values, snapshot_ids=None):
     """Content-addressed run directory: same code, config, cache and scope -> same name.
 
@@ -270,7 +318,8 @@ def default_run_dir(mode, cfg, cache, m_values, snapshot_ids=None):
         "cache_id": cache.cache_id,
         "code": code_version(),
         "m_values": [int(m) for m in m_values],
-        "snapshot_count": len(snapshot_ids) if snapshot_ids is not None else cfg.snapshot_count,
+        "snapshot_ids": frame_ids(snapshot_ids, cfg.snapshot_count),
+        "dependencies": dependency_versions(),
     }
     digest = hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
@@ -309,7 +358,7 @@ def init_database(path):
 
 
 def deployment_checksum(db, run_id, config_id, m, coverage_dir, placement="Grid"):
-    """SHA256 over every row of one deployment and its two coverage matrices.
+    """SHA256 over deployment tables, coverage matrices, frame diagnostics and rates.
 
     A resume, or a later phase that trusts this deployment without rerunning the radio
     simulation, can recompute it: any edited row or rewritten matrix changes the digest.
@@ -322,8 +371,11 @@ def deployment_checksum(db, run_id, config_id, m, coverage_dir, placement="Grid"
         rows = db.execute(f"SELECT * FROM {table} WHERE run_id=? AND config_id=? AND m=? ORDER BY {order}",
                           (run_id, config_id, m)).fetchall()
         digest.update(json.dumps(rows, allow_nan=False).encode())
-    for name in ["binary_t0.npy", "probability.npy"]:
-        digest.update(hashlib.sha256((Path(coverage_dir)/name).read_bytes()).digest())
+    for name in ["binary_t0.npy", "probability.npy", "coverage_audit.json", "actual_rate_histogram.csv"]:
+        path = Path(coverage_dir)/name
+        if not path.is_file():
+            raise RuntimeError(f"Corrupt M={m}: missing {name}")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
 
@@ -455,8 +507,12 @@ def verify_run(run_dir):
     placement = resolved.get("placement", "Grid")
     if resolved.get("config_hash") != config_id or placement not in {"Grid", "Lloyd"}:
         raise RuntimeError("Resolved configuration does not match the manifest")
-    cfg = type("VerificationConfig", (), {
-        "sectors_per_site": resolved["sectors_per_site"]})()
+    cfg = SimulationConfig.model_validate({k: v for k, v in resolved.items()
+                                          if k in SimulationConfig.model_fields})
+    if resolved_config(cfg)["config_hash"] != config_id:
+        raise RuntimeError("Obsolete association policy or altered configuration")
+    if manifest.get("audit_version") != 1:
+        raise RuntimeError("Legacy checkpoint lacks pointwise evidence; audit separately before reuse")
     with sqlite3.connect(database) as db:
         existing = {row[0] for row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'lloyd_%'")}
@@ -464,8 +520,15 @@ def verify_run(run_dir):
             missing = {table for table, _ in LLOYD_CHECKSUM_TABLES} - existing
             if missing:
                 raise RuntimeError(f"Missing required Lloyd tables: {sorted(missing)}")
-        verify_scope(db, run_id, config_id, manifest["m_values"])
+        scope = manifest["m_values"]
+        if not scope or scope != sorted(set(scope)) or not 1 <= scope[0] <= scope[-1] <= cfg.max_sites:
+            raise RuntimeError("Invalid manifest M scope")
+        verify_scope(db, run_id, config_id, scope)
+        ids = frame_ids(manifest.get("snapshot_ids"), resolved["snapshot_count"])
+        if len(ids) != manifest["snapshot_count"]:
+            raise RuntimeError("Manifest snapshot count mismatch")
         for m in manifest["m_values"]:
+            verify_keys(db, run_id, config_id, m, ids, cfg.sectors_per_site)
             if placement == "Lloyd":
                 if manifest.get("snapshot_ids") is not None:
                     snapshot_ids = manifest["snapshot_ids"]
@@ -482,6 +545,9 @@ def verify_run(run_dir):
             if not stored or stored[0] != deployment_checksum(db, run_id, config_id, m,
                                                                run_dir/"coverage"/f"M{m:03d}", placement):
                 raise RuntimeError(f"Corrupt M={m}; rerun with --resume")
+        actual = db.execute("SELECT * FROM scan_summary ORDER BY metric").fetchall()
+        if actual != list(scan_rows(db, run_id, config_id)):
+            raise RuntimeError("Invalid scan_summary: rebuild from verified summary rows")
     return run_dir
 
 
@@ -642,6 +708,7 @@ def lloyd_snapshot_summary_rows(db, run_id, config_id, m_values):
 def save_deployment_files(run_dir, result, cfg, label=None):
     d = Path(run_dir)/"coverage"/f"M{result['m']:03d}"
     d.mkdir(parents=True, exist_ok=True)
+    atomic_json(d/"coverage_audit.json", result["coverage_audit"])
     edges = np.arange(0, 205, 5)
     np.savetxt(d/"actual_rate_histogram.csv",
                np.column_stack((edges[:-1], np.histogram(result["actual_rate_bps_active"]/1e6, bins=edges)[0])),
@@ -672,8 +739,17 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
                 experiment=None, variant=None):
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    init_database(run_dir/"results.sqlite")
     m_values = list(m_values)
+    if (not m_values or any(isinstance(m, bool) or not isinstance(m, (int, np.integer))
+                            or not 1 <= m <= min(100, cfg.max_sites) for m in m_values)
+            or m_values != sorted(set(m_values))):
+        raise ValueError("Invalid M range")
+    m_values = list(map(int, m_values))
+    ids = frame_ids(snapshot_ids, cfg.snapshot_count)
+    if snapshot_ids is not None:
+        snapshot_ids = ids
+    dependencies = dependency_versions()
+    started = datetime.now(timezone.utc).isoformat()
     if cfg.placement == "Lloyd" and snapshot_ids is None and cfg.snapshot_count != 120:
         raise ValueError("A formal Lloyd run requires snapshot_count=120; use explicit snapshot_ids for smoke/tests")
     resolved = resolved_config(cfg)
@@ -686,6 +762,13 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
     }
     if manifest_path.exists():
         previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (previous.get("audit_version") != 1 or previous["run_id"] != run_dir.name
+                or previous["m_values"] != m_values
+                or previous["snapshot_count"] != len(ids)
+                or frame_ids(previous.get("snapshot_ids"), cfg.snapshot_count) != ids
+                or previous.get("dependencies") != dependencies):
+            raise RuntimeError("Existing scope or dependencies differ; choose a new run directory")
+        started = previous["started_at"]
         if previous["config_hash"] != config_id or previous["cache_id"] != cache.cache_id:
             raise RuntimeError("Existing run configuration/cache differs; choose a new run directory")
         if previous["code"] != expected_code:
@@ -693,10 +776,14 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
             raise RuntimeError("Code changed since this run started; old checkpoints invalidated. Use a new run directory")
         if any(previous.get(key, value) != value for key, value in labels.items()):
             raise RuntimeError("Existing run experiment/variant labels differ; choose a new run directory")
+    elif (run_dir/"results.sqlite").exists():
+        raise RuntimeError("Refusing to overwrite database without manifest")
+    if (run_dir/"results.sqlite").exists():
+        with sqlite3.connect(run_dir/"results.sqlite") as db:
+            verify_scope(db, run_dir.name, config_id, m_values)
+    init_database(run_dir/"results.sqlite")
     atomic_json(run_dir/"resolved_config.json", resolved)
-    dependencies = {name: importlib.metadata.version(name) for name in
-                    ["numpy", "scipy", "pandas", "matplotlib", "pyyaml", "pydantic", "pytest"]}
-    atomic_json(manifest_path, {"run_id": run_dir.name, "config_hash": config_id, "cache_id": cache.cache_id,
+    atomic_json(manifest_path, {"audit_version": 1, "run_id": run_dir.name, "config_hash": config_id, "cache_id": cache.cache_id,
                                 "cache_path": str(cache.path), "cache_manifest": str(cache.path/"manifest.json"),
                                 "cache_files": cache.manifest["files"], "dependencies": dependencies,
                                 "master_seed": cfg.master_seed, "code": expected_code,
@@ -704,7 +791,7 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
                                  "snapshot_ids": None if snapshot_ids is None else [int(t) for t in snapshot_ids],
                                 "m_values": list(m_values),
                                 **labels,
-                                "started_at": datetime.now(timezone.utc).isoformat(), "status": "running"})
+                                "started_at": started, "status": "running"})
     with sqlite3.connect(run_dir/"results.sqlite") as db:
         db.execute("PRAGMA foreign_keys=ON")
         try:
@@ -716,7 +803,13 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
                 files = [coverage_dir/f"{name}.{ext}" for name in ["binary_t0", "probability"]
                          for ext in ["npy", "png"]]
                 try:
-                    complete_files = all(path.is_file() for path in files)
+                    complete_files = all(path.is_file() for path in files + [
+                        coverage_dir/"coverage_audit.json", coverage_dir/"actual_rate_histogram.csv"])
+                    if resume and stored and complete_files:
+                        try:
+                            verify_keys(db, run_dir.name, config_id, m, ids, cfg.sectors_per_site)
+                        except RuntimeError:
+                            stored = None
                     if resume and stored and complete_files and cfg.placement == "Lloyd":
                         expected_snapshots = (list(range(cfg.snapshot_count)) if snapshot_ids is None
                                               else [int(t) for t in snapshot_ids])
@@ -772,23 +865,13 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
             manifest["status"] = "incomplete"
             atomic_json(manifest_path, manifest)
             raise
-        rows = db.execute("SELECT m,area_mean,area_ci95_half_width,population_mean,population_ci95_half_width,"
-                          "satisfaction_mean,satisfaction_ci95_half_width FROM summary "
-                          "WHERE run_id=? AND config_id=? ORDER BY m",
+        rows = db.execute("SELECT m FROM summary WHERE run_id=? AND config_id=? ORDER BY m",
                           (run_dir.name, config_id)).fetchall()
         complete = len(rows) == len(m_values) and [r[0] for r in rows] == list(m_values)
         if complete:
-            db.execute("DELETE FROM scan_summary WHERE run_id=? AND config_id=? AND metric != '_checkpoint'",
-                       (run_dir.name, config_id))
-            for metric, mean_index, ci_index in [("area_coverage", 1, 2), ("population_coverage", 3, 4),
-                                                  ("user_satisfaction", 5, 6)]:
-                values = [r[mean_index] for r in rows]
-                summary = scan_summary(values, m_values=[r[0] for r in rows])
-                m95 = summary["m95"]
-                db.execute("INSERT INTO scan_summary VALUES (?,?,?,?,?,?,?,?,?,?)",
-                           (run_dir.name, config_id, metric, m95, summary["peak"], summary["peak_m"],
-                            summary["reached"], summary["scanned_m_min"], summary["scanned_m_max"],
-                            json.dumps(threshold_neighbourhood(rows, mean_index, ci_index, m95))))
+            db.execute("DELETE FROM scan_summary WHERE run_id=? AND config_id=?", (run_dir.name, config_id))
+            db.executemany("INSERT INTO scan_summary VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           scan_rows(db, run_dir.name, config_id))
         db.commit()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["status"] = "complete" if complete else "incomplete"
@@ -800,10 +883,7 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
 def report(run_dir, publish=None):
     """Export CSV and figures; with `publish`, copy that exported set into a tracked directory."""
     run_dir = Path(run_dir)
-    if publish:
-        # Publishing is refused before any export or copy: an incomplete, altered or foreign
-        # run must not leave a half-written exports/ directory or a polluted publish target.
-        verify_run(run_dir)
+    verify_run(run_dir)
     out = run_dir/"exports"
     out.mkdir(exist_ok=True)
     cfg = json.loads((run_dir/"resolved_config.json").read_text(encoding="utf-8"))
@@ -822,8 +902,16 @@ def report(run_dir, publish=None):
             cursor = db.execute(f"SELECT * FROM {table}")
             frame = pd.DataFrame(cursor.fetchall(), columns=[d[0] for d in cursor.description])
             frame = frame[frame.run_id == run_dir.name]
+            if table == "summary":
+                numeric_summary = frame.sort_values("m")
             frame.to_csv(out/f"{table}.csv", index=False)
-    summary = pd.read_csv(out/"summary.csv")
+    summary = numeric_summary.copy()
+    for metric in ("area", "population", "satisfaction"):
+        means = summary[f"{metric}_mean"].astype(float)
+        summary[f"{metric}_mean"] = means
+        summary[f"{metric}_ci95_half_width"] = summary[f"{metric}_ci95_half_width"].astype(float)
+        summary[f"{metric}_percent"] = means.map(lambda x: f"{x:.2%}" if pd.notna(x) else "无有效样本")
+        summary[f"{metric}_reached"] = (means >= .95 - 1e-12).astype("boolean").where(means.notna())
     # Derived readings added to the export only; the database tables stay the numeric source.
     snapshots = pd.read_csv(out/"snapshots.csv")
     loads = pd.read_csv(out/"loads.csv")
@@ -845,6 +933,7 @@ def report(run_dir, publish=None):
     fig.savefig(out/"metrics_vs_m.png", dpi=180)
     plt.close(fig)
     failures = summary[["m", "failure_coverage_fraction", "failure_interference_fraction", "failure_resources_fraction", "satisfied_fraction"]].copy()
+    failures = failures.astype(float)
     fig, ax = plt.subplots(figsize=(9, 5), constrained_layout=True)
     bottom = np.zeros(len(failures))
     for column, label in [("satisfied_fraction", "Satisfied"), ("failure_coverage_fraction", "Insufficient coverage"),
