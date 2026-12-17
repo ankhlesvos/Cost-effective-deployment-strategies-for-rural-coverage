@@ -1,0 +1,56 @@
+# Public Stage-2 matrix; EXPERIMENTS in cli.py is the executable registry.
+# Every variant is constructed from base.yaml through Pydantic validation.
+schema_version: 1
+schemes:
+  S1: {scheme: S1, transmit_power_w: 40.0}
+  S2: {scheme: S2, transmit_power_w: 120.0}
+  S3: {scheme: S3, transmit_power_w: 40.0}
+m_scopes:
+  full: 1..100
+  small: [1, 4, 16, 64]
+# One cache shared across the whole Stage-2 matrix (scheme, tower, association,
+# demand and interference do not enter the cache contract); activation masks are
+# derived from the same activation_u draw by the exact probability key, never
+# re-sampled.  A legacy 5% mask may still be named activation_a005.npy; new
+# caches write activation_p0.05.npy and the manifest record is authoritative.
+activation_masks:
+  - {probability: 0.01, variant: act0.01, path: activation_p0.01.npy}
+  - {probability: 0.05, variant: act0.05, path: activation_p0.05.npy, baseline: true}
+  - {probability: 0.10, variant: act0.10, path: activation_p0.1.npy}
+# Smoke truth is per registry entry, not per configuration hash: baseline/S1,
+# power_sector/S1, tower/h30, interference/S1-active_only, association/S1-nearest
+# and demand/S1-act0.05 are configuration-equivalent aliases, so a shared smoke
+# directory would collide on its experiment/variant labels.
+smoke_identity: "smoke-{experiment}-{variant}"
+experiments:
+  baseline: {m_values: full, variants: {default: {}}}
+  power_sector: {m_values: full, schemes: [S1, S2, S3], variants: {default: {}}}
+  tower:
+    m_values: full
+    schemes: [S1]
+    variants:
+      h30: {base_station_height_m: 30.0}
+      h60: {base_station_height_m: 60.0}
+      h100: {base_station_height_m: 100.0}
+      h150: {base_station_height_m: 150.0}
+  interference:
+    m_values: small
+    schemes: [S1, S2, S3]
+    variants:
+      noise_only: {interference_mode: noise_only}
+      active_only: {interference_mode: active_only}
+      full_load: {interference_mode: full_load}
+  association:
+    m_values: small
+    schemes: [S1, S2, S3]
+    variants:
+      nearest: {association_rule: nearest}
+      strongest: {association_rule: strongest}
+  demand:
+    m_values: small
+    schemes: [S1, S2, S3]
+    variants:
+      act0.01: {activation_probability: 0.01}
+      act0.05: {activation_probability: 0.05}
+      act0.10: {activation_probability: 0.10}
+      rate50: {required_rate_bps: 50000000.0}

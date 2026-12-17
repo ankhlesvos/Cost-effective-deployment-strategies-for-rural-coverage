@@ -1,0 +1,22 @@
+# Stage-3 Lloyd scope; no population/propagation sensitivity or economics here.
+schema_version: 1
+experiment: placement
+variants:
+  Grid: {}
+  Lloyd: {placement: Lloyd}
+m_values: 1..100
+formal_snapshots_per_trial: 120
+lloyd_trials: 10
+lloyd_max_iterations: 100
+lloyd_tolerance_km: 0.001
+planning_grid_m: 100.0
+selection: "Minimum exact weighted squared-distance J; ties select the smallest trial_id"
+primary: "All main tables and Grid-Lloyd paired differences use only the chosen trial"
+uncertainty: "Equal-weight ten per-trial means with 95% t intervals across ten trials"
+secondary_diagnostic: "Equal trial means within each snapshot, then snapshot t intervals; never the primary CI"
+smoke:
+  m_values: [1, 4, 16, 64]
+  snapshot_ids: [0, 1]
+grid_review:
+  rule: "Thirteen configurations (twelve Stage-2 radio configurations plus Lloyd) times M=1,4,16,64"
+  row_count: 52

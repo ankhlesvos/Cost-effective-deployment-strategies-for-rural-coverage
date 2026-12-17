@@ -11,16 +11,22 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from rural_sim.config import load_config, resolved_config
 ROOT = Path(__file__).parents[1]
 REFERENCE = ROOT / "reference" / "s1_crosscheck" / "results"
+# The scan directory is separate from ROOT so a test can point it at a temporary
+# artifact tree while the base configuration still comes from the real project.
+ARTIFACTS = ROOT / "artifacts"
 
 
 def latest_full_scan():
-    """Newest completed M=1..100, R=120 run under artifacts/, or None."""
+    """Newest completed base-S1 M=1..100, R=120 run, never a Stage-2 variant."""
+    base_hash = resolved_config(load_config(ROOT / "configs/base.yaml"))["config_hash"]
     runs = []
-    for manifest_path in (ROOT / "artifacts").glob("*/run_manifest.json"):
+    for manifest_path in ARTIFACTS.glob("*/run_manifest.json"):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if (manifest.get("status") == "complete"
+                and manifest.get("config_hash") == base_hash
                 and manifest.get("m_values") == list(range(1, 101))
                 and manifest.get("snapshot_count") == 120):
             runs.append((manifest.get("completed_at", ""), manifest_path.parent))
@@ -72,3 +78,23 @@ def test_reference_scan_summary_thresholds():
     assert summary.loc["population_coverage", "m95"] == 8
     assert pd.isna(summary.loc["user_satisfaction", "m95"])
     assert summary.loc["user_satisfaction", "peak_m"] == 62
+
+
+def test_latest_full_scan_ignores_stage2_variants(tmp_path, monkeypatch):
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    base_hash = resolved_config(load_config(ROOT / "configs/base.yaml"))["config_hash"]
+    for name, config_hash, completed in [
+        ("base", base_hash, "2026-01-01T00:00:00+00:00"),
+        ("s3", "not-the-base-hash", "2027-01-01T00:00:00+00:00"),
+        ("short", base_hash, "2028-01-01T00:00:00+00:00"),
+    ]:
+        run = artifacts / name
+        run.mkdir()
+        (run / "run_manifest.json").write_text(json.dumps({
+            "status": "complete", "config_hash": config_hash,
+            "m_values": [1, 4, 16, 64] if name == "short" else list(range(1, 101)),
+            "snapshot_count": 120,
+            "completed_at": completed}), encoding="utf-8")
+    monkeypatch.setattr("test_crosscheck.ARTIFACTS", artifacts)
+    assert latest_full_scan() == artifacts / "base"

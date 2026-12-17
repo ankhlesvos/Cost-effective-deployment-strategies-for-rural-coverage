@@ -1,0 +1,3 @@
+experiment,variant,run_dir,config_hash,cache_id,code_content_sha256,m_values,snapshot_count,started_at,completed_at
+placement,Grid,artifacts/placement-Grid-3d942753fc08bab5b086,cd1db356cea7efea0785d23efa6a4d775e7a325d1446f1cab8a5619eabd54231,1bd2a9021948ffc7,3844574f19c36386da52ec7272ceec92fc7fad372c511116af81098c6aadebe0,1..100,120,2026-12-17T10:56:30.102556+00:00,2026-12-17T10:57:22.310848+00:00
+placement,Lloyd,artifacts/placement-Lloyd-e946c57f09f40b43c8be,99c89aa24e99205d3ca4c58bc5ca64a61f794b7516d470caa2597cf959fe30bf,1bd2a9021948ffc7,3844574f19c36386da52ec7272ceec92fc7fad372c511116af81098c6aadebe0,1..100,120,2026-12-17T10:57:34.060908+00:00,2026-12-17T11:05:15.345486+00:00

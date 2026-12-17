@@ -38,16 +38,18 @@ export PYTHONPATH="$(cygpath -w "$PWD/src")"
 .venv\Scripts\python.exe -m rural_sim.cli report artifacts/baseline-<20 位哈希> --publish results   # 6. 导出并发布
 ```
 
-**顺序不能乱，且前三条是一个整体。** `validate`、`grid-review`、`smoke` 的通过记录各自保存运行时的源码内容哈希和 git 状态；`run` 启动前要求三者均与当前工作区一致，否则拒绝。任何被 Git 跟踪的文件（源码、测试、配置、README、规范、`docs/`）改动后，都要重跑这三条。`results/` 不在指纹里，发布不会触发失效。
+**顺序不能乱，且前三条是一个整体。** `validate`、`grid-review`、`smoke` 的通过记录各自保存运行时的源码内容哈希和 git 状态；`run` 启动前要求三者均与当前工作区一致，否则拒绝。任何被 Git 跟踪的文件（源码、测试、配置、README、规范、`docs/`）改动后，都要重跑这三条。
+
+**`results/` 两处都不进指纹**：`code_version()` 的 **content_sha256** 只对 `git ls-files -co` 中不属 `results/` 的文件求内容哈希；**status**（及其 `status_sha256`）则在计算前用 `filter_export_status()` 去掉 `git status --porcelain` 里的 `results/` 行——包括已跟踪的 ` M results/README.md` 与未跟踪的 `?? results/stage2/`。因此发布或新增 `results/stage2/` 不会改变运行目录名，也不会让关卡失效；源码/测试/配置/文档的改动仍会同时改变两者。只有把源文件重命名**移入** `results/` 这种真正删代码的情形才保留该行。旧的 `status` 记录（未过滤）与当前实现不兼容，需重跑三关卡。
 
 各步说明：
 
 - `validate`：跑 `tests/` 下的全部验收用例，日志写到 `artifacts/validation/acceptance.log`，状态写 `status.json`。任一用例失败即阻止完整扫描；不得自动修改公式或文档参考值。
-- `grid-review`：比较 100 m 与 50 m 网格的理论阴影概率，差值超过 1 个百分点则提示改用 50 m；通过后写 `artifacts/grid_review/grid_resolution.json`。
+- `grid-review`：按 §13.11 的扩展矩阵，对 12 个 Stage-2 无线配置加 Lloyd 代表配置 × M=1/4/16/64（52 行）比较 100 m 与 50 m 的理论阴影概率面积覆盖，任一部署差值超过 1 个百分点则改用 50 m；通过后写 `artifacts/grid_review/`。详见下文"网格复核"。
 - `smoke`：M=1/4/16/64、快照 0–1，读取同一缓存，只做端到端检查，不用于正式结论。
 - `run`：M=1…100、R=120。必须显式 `--approved`，缺失时直接退出。运行目录名默认由「代码指纹 + 配置 + 缓存 + 扫描范围」的哈希生成（`artifacts/<mode>-<20 位哈希>`），代码或配置一改就落到新目录，不覆盖、不作废旧结果；`--run-dir` 可手动指定。`--resume` 只跳过校验和完整的 M，其余重算。
 - `verify`：重算每个 M 的行级与 `.npy` 校验和，并拒绝混入其他运行、配置或 M 的行。它的范围仅限运行目录：不重新校验缓存文件的 SHA256，不比对代码指纹，不检查 `.png`。所以它证明"这份结果自生成后未被改动"，不证明"当前代码能复现它"；后者由前三条关卡的指纹绑定与 `tests/test_crosscheck.py` 共同保证。
-- `report`：导出 CSV 与图到运行目录的 `exports/`。加 `--publish <目录>` 时先执行 `verify_run`，运行不完整、被改动或清单与目录不符则直接拒绝，不会创建 `exports/` 或写入发布目录；通过后把 CSV（不含 70 MB 的 `loads.csv`）与三张汇总图复制过去。
+- `report`：导出 CSV 与图到运行目录的 `exports/`。加 `--publish <目录>` 时先执行 `verify_run`，运行不完整、被改动或清单与目录不符则直接拒绝，不会创建 `exports/` 或写入发布目录；通过后复制 CSV 与三张汇总图，但排除 `loads.csv`、`lloyd_loads.csv`、`lloyd_snapshots.csv` 三个原始大表，完整数据只留 artifacts 数据库。
 
 ## Notebook
 
@@ -64,10 +66,81 @@ artifacts/<mode>-<hash>/
   exports/               report 导出的 CSV 与汇总图
 ```
 
+Lloyd 运行另有 `lloyd_trials`、`lloyd_snapshots`、`lloyd_loads`、`lloyd_trial_summary` 四张表，分别保存十组初值、全部快照、全部扇区负载及逐 trial 摘要；正式每个 M 必须有十个 trial、每个 trial 120 个快照。smoke 按 manifest 的 `snapshot_ids` 校验，不冒充正式 120 快照结果。删除所有 trial 不能绕过校验，Grid 目录出现 Lloyd 行也会被拒绝。
+
+旧 Grid 运行库的 `resolved_config.json` 可没有 `placement`，验证时按 Grid 处理；若库中本来没有四张 Lloyd 表，scope 与 checksum 只检查原主表，保持旧结果可验证。当前 Lloyd 运行缺任一必需表会明确拒绝；Grid 库若已有 Lloyd 表且出现意外行同样拒绝。
+
 `exports/summary.csv` 在数据库列之外另含派生列 `population_minus_area_mean`、`population_minus_area_ci95_half_width`、`idle_fraction`、`mean_throughput_mbps`。`exports/scan_summary.csv` 的 `first_threshold_neighbourhood` 给出 M95 及相邻 M 的 95% 区间与是否重叠。
 
 共享缓存在 `artifacts/cache/<cache_id>/`，由随机契约、种子、布局、数组形状与 NumPy 版本决定 ID；`ensure_cache` 每次复用前校验 manifest 与每个数组的 SHA256，损坏即拒绝使用。
 
+## 阶段二实验
+
+`configs/stage2.yaml` 登记阶段二实验矩阵，`rural_sim.cli.EXPERIMENTS` 是对应的可执行登记表。每个条目都由 `--config` 指定的基准 YAML（默认 `configs/base.yaml`）加覆盖项构造完整的 `SimulationConfig`，把配置哈希写入运行清单。多重对照中的标签包含方案名，例如 `S3-full_load`、`S2-act0.10`，避免把不同方案混淆。
+
+```powershell
+.venv\Scripts\python.exe -m rural_sim.cli validate
+.venv\Scripts\python.exe -m rural_sim.cli grid-review
+.venv\Scripts\python.exe -m rural_sim.cli smoke --experiment power_sector --variant S3
+.venv\Scripts\python.exe -m rural_sim.cli run --experiment power_sector --variant S3 --resume --approved
+.venv\Scripts\python.exe -m rural_sim.cli compare --experiment power_sector
+```
+
+- `smoke [--experiment NAME] [--variant LABEL]`：默认 `baseline`，固定 M=1/4/16/64 与快照 0–1；省略 `--variant` 时逐个运行该实验的全部条目。
+- **smoke 目录按登记条目寻址**：模式为 `smoke-<experiment>-<variant>`，例如 `smoke-baseline-S1-…`、`smoke-tower-h30-…`。这是必需的：`baseline/S1`、`power_sector/S1`、`tower/h30`、`interference/S1-active_only`、`association/S1-nearest`、`demand/S1-act0.05` 六个条目在配置上完全等价（同一 `config_hash`），共用一个目录会被 `execute_run` 以"experiment/variant 标签不同"拒绝。改名后每个条目各有独立目录与独立通过记录，关卡 `_check_run_gates(experiment, variant, …)` 只认本条目的记录；旧的 `smoke-<hash>` 记录保留在 `artifacts/` 但不再被任何条目的关卡接受，需按条目重跑 smoke。
+- `run --experiment {baseline,power_sector,tower,interference,association,demand} [--variant LABEL] [--resume] [--approved]`：先预检所有选中条目的关卡，再逐条执行，打印每个运行目录并进行单运行的 `report` 导出。`--run-dir` 只允许与唯一的 `--variant` 一起使用。
+- `baseline` 的默认前缀仍是 `baseline`，M=1…100，保持阶段一目录合同；`power_sector` 与 `tower` 也扫 M=1…100，`interference`、`association`、`demand` 为 M=1/4/16/64。正式运行均固定 120 快照。
+- 每条完整扫描要求同一代码指纹的 `validate` 通过状态、网格复核记录和**本条配置哈希**的 smoke（M=1/4/16/64、2 快照）。`validate` 是全套测试的代码级验收，仍保存基准 YAML 的配置哈希，但运行关卡不拿这个哈希与各实验配置比较。`--approved` 仍不可省略。
+- **网格复核已扩展到 13 个配置**：上述 12 个 Stage-2 配置加 S1-Lloyd-30Mbps-h30，各取 M=1/4/16/64，共 52 行。Lloyd 行用最低 J trial 的站址，只计算理论面积覆盖，不运行无线快照。关卡要求记录属于当前规则（`rule = stage3-expanded-v1`）、52 行、13 个配置且代码指纹一致；旧的 4 行 S1-30 m 和 48 行 Stage-2 记录会被拒绝，必须重跑 `grid-review`。
+- 所有条目**在整个 Stage-2 矩阵内共享**同一 `cache_id` 与同一物理缓存目录（缓存身份由人口布局、数组形状、种子、网格与阴影标准差决定，不含方案/塔高/需求）；顺序执行的每个条目各自持有缓存视图以选用正确的激活掩码。`ensure_cache` 自动创建并记录 1%、5%、10% 的掩码，保持嵌套均匀随机数，不重抽居民或阴影。**注意旧缓存可能保留遗留的 `activation_a005.npy` 文件名**：新缓存写 `activation_p0.05.npy`，读取以 manifest 中 `activation_mask` 记录为准，文件名不参与语义。
+- `sectors` 导出使用核心返回的扇区元数据。S1/S2 每站一行、local_id=0、方位 0°；S3 每站三行、local_id=0/1/2、方位 0/120/240°，并保存各扇区功率、峰值增益与带宽。阶段一扇区值与旧导出逐值一致；PNG 不参与校验和。
+- `compare --experiment NAME` 从登记表解析每个运行目录，先调用 `verify_run`，再汇总完整且配置哈希匹配的 SQLite 数据。输出放在 `artifacts/<experiment>-compare/`，不是单个运行目录：长表 `compare_<experiment>.csv`（variant, m, metric, mean, ci95_half_width, n）和同名 PNG。
+- 功率/扇区与塔高图为面积、人口、满意率三个面板；干扰、关联与需求图只画满意率。后三种只有四个已测 M，点用很浅的连线辅助辨认，**不是插值新增结果，也不推断 M95**。
+- `compare` 另有 `long_<experiment>.csv`：逐 variant、逐 M 的覆盖/满意率均值、平均扇区负载、平均干扰与失败人数均值，以及扇区行数 `sector_row_count` 与空闲扇区比例 `idle_fraction`（全部扇区行中 `is_active==0` 的比例），供不作图时直接读表。
+- `load_distribution.csv`：对每个 variant 与 M，直接由原始 `loads` 行给出 `sector_row_count`、`idle_fraction`、`mean`、`p05`、`p25`、`median`、`p75`、`p95`、`max`。分位数取遍全部（快照 × 扇区）行，不设人为直方图分箱；满足 §7(s) 的空闲扇区比例与负载分布口径。`long_<experiment>.csv` 的 `idle_fraction` 与此处同值。
+- `thresholds.csv`：汇总每个运行目录 `scan_summary` 的 `variant, metric, m95, peak, peak_m, reached, scanned_m_min, scanned_m_max, first_threshold_neighbourhood`。只有 **M=1…100 的完整扫描**才给出可引用的 M95 与峰值；小 M 对照的 `m95` 为空且 `reached=0`，含义是"在 `scanned_m_min`–`scanned_m_max` 范围内未达标"，**不得外推为正式 M95 或峰值站数**。
+- `paired_differences.csv` 覆盖**五组**配对对照（功率/扇区、塔高、干扰、关联、需求），字段为 `comparison, m, metric, mean_difference, ci95_half_width, ci95_low, ci95_high, n`，均与半宽均为**数值**（不再有 `n/a` 占位），半宽是配对差序列的 95% t 区间；只使用双方都存在的快照，任一侧缺失则不进入该差；`n=1` 时区间缺失（空值），`n` 为双方均有效的共同快照数。
+  - `power_sector`：S2−S1、S3−S2、S3−S1，指标 area/population/satisfaction。
+  - `tower`：h60−h30、h100−h30、h150−h30，同一组三指标。
+  - `interference`：每个方案内 noise_only−active_only 与 full_load−active_only，指标 satisfaction、satisfied_count、failure_interference、failure_resources、mean_interference_mw。
+  - `association`：每个方案内 strongest−nearest，指标 area/population/satisfaction 与每快照平均扇区负载 `sector_load`（该快照全部扇区实际负载的均值）。
+  - `demand`：每个方案内 act0.01−act0.05、act0.10−act0.05、rate50−act0.05，指标 satisfaction 与 `sector_load`。
+- `coverage_invariance.csv` 校验"只改干扰或只改活跃率时覆盖必须逐点相同"：干扰三组与 demand 的 act0.01/act0.10 对 act0.05 要求 `area_identical`/`population_identical` 为真并给出最大绝对差；`rate50` 对 `act0.05` 因**接收门限随目标速率（30→50 Mbps）变化**而**豁免**（`exempt=True`，判定列留空）——带宽固定 20 MHz，移动门限的是目标速率，不是带宽。部分 variant 尚未跑完时，只导出双方都存在的配对，不会为缺失的一侧补行；若一组配对都不完整，文件仍写出完整表头加零行，而不是 2 字节空文件。
+
+### 网格复核（§13.11 扩展版）
+
+```powershell
+.venv\Scripts\python.exe -m rural_sim.cli grid-review
+```
+
+输出 `artifacts/grid_review/grid_review.csv`（52 行：config / scheme / placement / association_rule / base_station_height_m / required_rate_bps / m / 两档网格的理论面积覆盖 / 差值 / 配置哈希）与 `grid_resolution.json`。冻结规则：
+
+- 最近站关联按"最近站 + 站内最强扇区"的**被选中扇区**中值功率，取 $\Phi\big((P_{\rm med}-P_{\min})/\sigma\big)$；最强功率关联先对每站取本站最大扇区中值功率，再按**站间独立**得 $q=1-\prod_m(1-q_m)$，**绝不把同站三扇区当独立抽样**。
+- $\sigma=0$ 时两条路径都退化为二值判据，与 0/1 阴影概率等价。
+- 任一部署 $|C_{100}-C_{50}|>0.01$ 即冻结 50 m；否则 100 m。已冻结 50 m 时即使后续复核落在容差内也**不降级**，记录里保留 `previously_selected_grid_spacing_m`。
+- 历史 Stage-2 复核的 48 行最大绝对差 0.000111793（S1-nearest-50Mbps-h30, M=16），未超过 1 个百分点；加入 Lloyd 后须由新一轮 52 行记录判定，不把旧数值冒充新范围已复核。
+- 复核只重算面积，不动居民、阴影与 Lloyd 规划网格；若将来升到 50 m，先作废旧面积结果并用同一居民缓存重算。
+
 ## 不入 Git 的内容
 
 `.venv/`、`artifacts/`（含缓存与运行结果）、`__pycache__/`、`.ipynb_checkpoints/`。正式结果以导出形式提交到 `results/`。
+
+## 阶段三 Lloyd（仅布站对照）
+
+`configs/stage3.yaml` 与 `EXPERIMENTS["placement"]` 登记显式 Grid、Lloyd 两臂，M=1…100。Grid 默认有独立的 `placement-Grid-…` 运行身份，不会静默冒充或复用 baseline；如通过 Python API 的 `compare_experiment(..., run_dirs=...)` 复用已验证等价 S1 运行，必须提供其真实运行目录，配置哈希与 `verify_run` 仍会核对。
+
+```powershell
+.venv\Scripts\python.exe -m rural_sim.cli smoke --experiment placement --variant Grid
+.venv\Scripts\python.exe -m rural_sim.cli smoke --experiment placement --variant Lloyd
+# 以下为正式命令，本轮未执行；须先更新验收/52行网格复核/smoke，并明确授权。
+.venv\Scripts\python.exe -m rural_sim.cli run --experiment placement --variant Grid --resume --approved
+.venv\Scripts\python.exe -m rural_sim.cli run --experiment placement --variant Lloyd --resume --approved
+.venv\Scripts\python.exe -m rural_sim.cli compare --experiment placement
+```
+
+- 每个 M 只规划一次，十个 trial 各评价一次，最低 J（同 J 取最小 trial_id）的直接结果复用为主部署；**不按满意率选初值**，不会把 chosen 无线再算第十一次。
+- `summary`、主快照/负载/覆盖图只代表 chosen。`lloyd_equal_weight_summary.csv` 按 §6.2 对十个逐 trial 均值等权，95% t 区间的不确定性单位为 trial（n=10）；`lloyd_snapshot_summary.csv` 是“每快照先等权十 trial、再跨快照”的辅助诊断，二者不得混称。三类失败比例也先在 trial 内对有效快照平均，再等权十 trial。
+- 比较导出的三 variant 为 `Grid`、`Lloyd_best`（主 chosen）与 `Lloyd_mean`（十 trial 等权）。`paired_differences.csv` 同时含 `Lloyd_best-Grid` 与 `Lloyd_mean-Grid`：前者在共同有效快照上配对，`paired_unit=snapshot`；后者每 trial 先在共同有效快照求差均值，再对十 trial 等权并作 trial 间 t 区间，`paired_unit=trial`。`ci_basis` 均为 `paired_t`。
+- `Lloyd_mean` 长表以 `trial_count`、`nominal_snapshot_count`、`snapshot_rows` 和 `independent_unit=trial` 区分存储行数与独立单位；失败人数字段保持人数均值，比例另列。`load_distribution.csv` 的 mean 负载样本为每个 `(trial, sector)` 的快照均值，`sample_unit=trial_sector_snapshot_mean`；idle 是十 trial 原 idle 比例的均值。`lloyd_trial_diagnostics.csv` 保存逐 trial 诊断。
+- `verify` 对正式 Lloyd 强制十 trial、每 trial 120 快照、完整负载、最低 J chosen 及主结果逐值一致；smoke 则按显式 `snapshot_ids` 检查。续跑只跳过全部通过的 M，半套 trial 或写库/图件失败会删除该 M 的主/trial SQL 行并重算，旧覆盖文件无 checkpoint 不能生效。
+- 本轮不含人口/传播对照、功耗、成本与成本排名，也未启动正式扫描。

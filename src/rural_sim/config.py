@@ -18,10 +18,10 @@ PHASE1_CENTRAL_AREA_KM2 = 20.0
 class SimulationConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    scheme: Literal["S1"] = "S1"
-    placement: Literal["Grid"] = "Grid"
-    association_rule: Literal["nearest"] = "nearest"
-    interference_mode: Literal["active_only"] = "active_only"
+    scheme: Literal["S1", "S2", "S3"] = "S1"
+    placement: Literal["Grid", "Lloyd"] = "Grid"
+    association_rule: Literal["nearest", "strongest"] = "nearest"
+    interference_mode: Literal["noise_only", "active_only", "full_load"] = "active_only"
     population_layout: Literal["80_20", "uniform"] = "80_20"
     master_seed: int = Field(default=20261213, ge=0, lt=2**32)
     layout_seed: int | None = Field(default=None, ge=0, lt=2**32)
@@ -40,6 +40,10 @@ class SimulationConfig(BaseModel):
     mobile_height_m: float = Field(default=1.5, gt=0)
     transmit_power_w: float = Field(default=40.0, gt=0)
     transmit_gain_dbi: float = 8.0
+    sector_peak_gain_dbi: float = 15.0
+    sector_beamwidth_deg: float = Field(default=65.0, gt=0)
+    sector_max_attenuation_db: float = Field(default=25.0, ge=0)
+    sector_azimuths_deg: tuple[float, ...] = (0.0, 120.0, 240.0)
     receive_gain_dbi: float = 0.0
     noise_spectral_density_dbm_hz: float = -174.0
     noise_figure_db: float = Field(default=7.0, ge=0)
@@ -79,6 +83,24 @@ class SimulationConfig(BaseModel):
                 raise ValueError("central population fraction must give an integer count")
         return self
 
+    @model_validator(mode="after")
+    def validate_scheme(self) -> SimulationConfig:
+        expected_power = {"S1": 40.0, "S2": 120.0, "S3": 40.0}[self.scheme]
+        if self.transmit_power_w != expected_power:
+            raise ValueError(
+                f"{self.scheme} requires transmit_power_w == {expected_power} W per sector; "
+                f"got {self.transmit_power_w} W"
+            )
+        if self.scheme == "S3" and len(self.sector_azimuths_deg) != 3:
+            raise ValueError("S3 requires exactly three sector_azimuths_deg")
+        return self
+
+    @computed_field
+    @property
+    def sectors_per_site(self) -> int:
+        """Number of independent resource sectors at every site (derived from scheme)."""
+        return 3 if self.scheme == "S3" else 1
+
     @computed_field
     @property
     def noise_dbm(self) -> float:
@@ -111,8 +133,19 @@ def load_config(path: str | Path) -> SimulationConfig:
 def resolved_config(cfg: SimulationConfig) -> dict:
     resolved = cfg.model_dump(mode="json", round_trip=True)
     resolved |= {"noise_dbm": float(cfg.noise_dbm), "noise_mw": float(cfg.noise_mw),
-                 "p_min_dbm": float(cfg.p_min_dbm)}
+                 "p_min_dbm": float(cfg.p_min_dbm),
+                 "sectors_per_site": cfg.sectors_per_site}
+    # Keep the published S1 hash byte-for-byte compatible.  The new fields are
+    # still present in the resolved JSON, but were not part of the S1 hash
+    # payload; S2/S3 include them so their configurations are fully identified.
+    hash_payload = resolved
+    if cfg.scheme == "S1":
+        stage2_fields = {
+            "sectors_per_site", "sector_peak_gain_dbi", "sector_beamwidth_deg",
+            "sector_max_attenuation_db", "sector_azimuths_deg",
+        }
+        hash_payload = {key: value for key, value in resolved.items() if key not in stage2_fields}
     config_hash = hashlib.sha256(
-        json.dumps(resolved, sort_keys=True, separators=(",", ":")).encode()
+        json.dumps(hash_payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     return {**resolved, "config_hash": config_hash}
