@@ -1,6 +1,33 @@
 # 运行手册
 
-面向在本机复现阶段一结果的人。项目是什么、结果在哪见 [README](../README.md)；科学公式与工程合同见 `simulation_design_overview.md`。
+## 最终整合版的入口
+
+先阅读 [交付记录](FINAL_DELIVERY.md)。若仅查看结果，使用 Python 3.12 的 Jupyter 内核运行 notebooks/final_analysis.ipynb，直接读取 results/final。制作图表的代码在核心包，Notebook 不触发任何扫描。当前版本执行读取和哈希验证，无需原始数据库。
+
+在仓库根目录安装锁定依赖，使用可用的 Jupyter 前端打开 Notebook。最终运行的环境为 Python 3.12.11，交互展示使用 IPython 9.19.1、ipykernel 7.4.0。以下为复现路径，完整扫描另需授权。仅重建图表和汇总应跳过扫描步骤。
+
+```bash
+export PYTHONPATH="$PWD/src"
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+python -m rural_sim.cli validate
+python -m rural_sim.cli grid-review
+python -m rural_sim.delivery smoke
+# 确认关卡通过并取得正式实验授权后执行
+python -m rural_sim.delivery run --approved
+python -m pytest -q -rs
+# 以下仅从已核验的原始库生成新目录，目标路径必须尚不存在
+python -m rural_sim.release artifacts/rebuilt_export
+python -m rural_sim.final_figures artifacts/rebuilt_export
+```
+
+- 以 `ae500cc` 为本轮正式计算源码。交付提交另含图表、数据验收和说明。不同提交需重新取得当前代码的关卡记录，不能改写原清单。新运行遇到旧目录按指纹隔离。
+- 首次没有正式全量 S1 库时，依赖它的交叉测试先跳过。批处理在基线生成后立即运行完整独立参考比较，失败阻断后续计算。最终检查须确认该项实际通过。
+- 47 个注册变体分别做 smoke。按 M 升序单进程写库。对同一配置先算最大范围，四档对照只提取指定行，重建该范围的阈值与配对差。正式源映射保存在 artifacts/final_runs.json。只读发布脚本使用原始 run_id，不自动启动计算。
+- 经济结果写入 economics 子目录。主排名只含七种完整的最近站、active_only、30 Mbps、5% 活跃率、80/20 布局与 Karlsson 修正策略。干扰极端不参与排名。其余情景供各自条件下比较。
+- 以下各章节保留逐条 CLI 与历史操作说明。当前以本节和 68 行网格规则为准。
+
+
+项目是什么、结果在哪见 [README](../README.md)；科学公式与工程合同见 `simulation_design_overview.md`。
 
 ## 环境
 

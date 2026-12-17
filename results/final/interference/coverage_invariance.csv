@@ -1,0 +1,7 @@
+comparison,common_snapshots,exempt,area_identical,population_identical,max_area_difference,max_population_difference
+S1-noise_only-active_only,480,False,True,True,0.0,0.0
+S1-full_load-active_only,480,False,True,True,0.0,0.0
+S2-noise_only-active_only,480,False,True,True,0.0,0.0
+S2-full_load-active_only,480,False,True,True,0.0,0.0
+S3-noise_only-active_only,480,False,True,True,0.0,0.0
+S3-full_load-active_only,480,False,True,True,0.0,0.0
