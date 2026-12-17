@@ -1,0 +1,19 @@
+variant,metric,m95,peak,peak_m,reached,scanned_m_min,scanned_m_max,first_threshold_neighbourhood
+S1-karlsson,area_coverage,16.0,0.9999366666666667,64,1,1,64,"[[16, 0.9950925510589008, 0.9953141156077656, true]]"
+S1-karlsson,population_coverage,16.0,0.99995,64,1,1,64,"[[16, 0.9965783260544245, 0.9972050072789087, true]]"
+S1-karlsson,user_satisfaction,,0.3775881921816028,64,0,1,64,[]
+S1-classic,area_coverage,1.0,1.0,4,1,1,64,"[[1, 0.9999378064957795, 0.9999655268375539, true]]"
+S1-classic,population_coverage,1.0,1.0,4,1,1,64,"[[1, 0.9999466609081916, 1.0000033390918084, true]]"
+S1-classic,user_satisfaction,,0.3790562161273369,64,0,1,64,[]
+S2-karlsson,area_coverage,4.0,0.9999975,64,1,1,64,"[[4, 0.9594712027040193, 0.9602304639626471, true]]"
+S2-karlsson,population_coverage,4.0,1.0,64,1,1,64,"[[4, 0.9567322170168153, 0.9589177829831845, true]]"
+S2-karlsson,user_satisfaction,,0.37837214279888676,64,0,1,64,[]
+S2-classic,area_coverage,1.0,1.0,4,1,1,64,"[[1, 0.9999975165834363, 1.000000816749897, true]]"
+S2-classic,population_coverage,1.0,1.0,1,1,1,64,"[[1, 1.0, 1.0, true]]"
+S2-classic,user_satisfaction,,0.3790562161273369,64,0,1,64,[]
+S3-karlsson,area_coverage,16.0,0.9999666666666668,64,1,1,64,"[[16, 0.9976623205436564, 0.9978593461230102, true]]"
+S3-karlsson,population_coverage,16.0,0.9999416666666666,64,1,1,64,"[[16, 0.9980838162068643, 0.9985328504598024, true]]"
+S3-karlsson,user_satisfaction,,0.490583861727499,64,0,1,64,[]
+S3-classic,area_coverage,1.0,1.0,4,1,1,64,"[[1, 0.9999781079876894, 0.9999918920123106, true]]"
+S3-classic,population_coverage,1.0,1.0,4,1,1,64,"[[1, 0.9999751658343629, 1.0000081674989705, true]]"
+S3-classic,user_satisfaction,,0.4907690469126841,64,0,1,64,[]

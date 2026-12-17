@@ -1,0 +1,10 @@
+comparison,common_snapshots,exempt,area_identical,population_identical,max_area_difference,max_population_difference
+S1-act0.01-act0.05,480,False,True,True,0.0,0.0
+S1-act0.10-act0.05,480,False,True,True,0.0,0.0
+S1-rate50-act0.05,480,True,,,,
+S2-act0.01-act0.05,480,False,True,True,0.0,0.0
+S2-act0.10-act0.05,480,False,True,True,0.0,0.0
+S2-rate50-act0.05,480,True,,,,
+S3-act0.01-act0.05,480,False,True,True,0.0,0.0
+S3-act0.10-act0.05,480,False,True,True,0.0,0.0
+S3-rate50-act0.05,480,True,,,,

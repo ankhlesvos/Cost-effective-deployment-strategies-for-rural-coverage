@@ -22,6 +22,7 @@ class SimulationConfig(BaseModel):
     placement: Literal["Grid", "Lloyd"] = "Grid"
     association_rule: Literal["nearest", "strongest"] = "nearest"
     interference_mode: Literal["noise_only", "active_only", "full_load"] = "active_only"
+    propagation: Literal["karlsson", "classic"] = "karlsson"
     population_layout: Literal["80_20", "uniform"] = "80_20"
     master_seed: int = Field(default=20261213, ge=0, lt=2**32)
     layout_seed: int | None = Field(default=None, ge=0, lt=2**32)
@@ -145,6 +146,12 @@ def resolved_config(cfg: SimulationConfig) -> dict:
             "sector_max_attenuation_db", "sector_azimuths_deg",
         }
         hash_payload = {key: value for key, value in resolved.items() if key not in stage2_fields}
+    # The original propagation law retains the published configuration identity.
+    hash_payload = dict(hash_payload)
+    if cfg.propagation == "karlsson":
+        hash_payload.pop("propagation")
+    if cfg.association_rule == "strongest":
+        hash_payload["association_event"] = "shadowed-per-frame-v1"
     config_hash = hashlib.sha256(
         json.dumps(hash_payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

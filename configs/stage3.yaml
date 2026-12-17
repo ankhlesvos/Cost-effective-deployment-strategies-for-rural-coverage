@@ -1,4 +1,4 @@
-# Stage-3 Lloyd scope; no population/propagation sensitivity or economics here.
+# Stage 3 wireless comparisons, no economic ranking.
 schema_version: 1
 experiment: placement
 variants:
@@ -18,5 +18,9 @@ smoke:
   m_values: [1, 4, 16, 64]
   snapshot_ids: [0, 1]
 grid_review:
-  rule: "Thirteen configurations (twelve Stage-2 radio configurations plus Lloyd) times M=1,4,16,64"
-  row_count: 52
+  rule: "17 configurations (12 original, 3 classic, 2 Lloyd layouts) times M=1,4,16,64"
+  row_count: 68
+sensitivities:
+  m_values: [1, 4, 16, 64]
+  population: [80_20-Grid, 80_20-Lloyd, uniform-Grid, uniform-Lloyd]
+  propagation: [S1-karlsson, S1-classic, S2-karlsson, S2-classic, S3-karlsson, S3-classic]

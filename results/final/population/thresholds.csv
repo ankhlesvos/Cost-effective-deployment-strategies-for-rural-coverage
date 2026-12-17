@@ -1,0 +1,13 @@
+variant,metric,m95,peak,peak_m,reached,scanned_m_min,scanned_m_max,first_threshold_neighbourhood
+80_20-Grid,area_coverage,16.0,0.9999366666666667,64,1,1,64,"[[16, 0.9950925510589008, 0.9953141156077656, true]]"
+80_20-Grid,population_coverage,16.0,0.99995,64,1,1,64,"[[16, 0.9965783260544245, 0.9972050072789087, true]]"
+80_20-Grid,user_satisfaction,,0.3775881921816028,64,0,1,64,[]
+80_20-Lloyd,area_coverage,16.0,0.997495,64,1,1,64,"[[16, 0.977126740910859, 0.9776349257558075, true]]"
+80_20-Lloyd,population_coverage,16.0,0.9998916666666667,64,1,1,64,"[[16, 0.9963736692543501, 0.9969596640789831, true]]"
+80_20-Lloyd,user_satisfaction,,0.42026916068233183,64,0,1,64,[]
+uniform-Grid,area_coverage,16.0,0.9999366666666667,64,1,1,64,"[[16, 0.9950925510589008, 0.9953141156077656, true]]"
+uniform-Grid,population_coverage,16.0,0.99995,64,1,1,64,"[[16, 0.9943898164291217, 0.9951101835708781, true]]"
+uniform-Grid,user_satisfaction,,0.46222499813205487,64,0,1,64,[]
+uniform-Lloyd,area_coverage,16.0,0.9998616666666668,64,1,1,64,"[[16, 0.9940132117448852, 0.9942667882551148, true]]"
+uniform-Lloyd,population_coverage,16.0,0.99995,64,1,1,64,"[[16, 0.9950213521872698, 0.9958119811460634, true]]"
+uniform-Lloyd,user_satisfaction,,0.49456865603208616,64,0,1,64,[]

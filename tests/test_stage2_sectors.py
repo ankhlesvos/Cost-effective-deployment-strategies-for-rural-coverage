@@ -110,8 +110,10 @@ def test_default_and_base_yaml_hashes_are_unchanged():
 
 def test_s1_tiny_deployment_is_bit_identical_to_prechange_reference(tmp_path):
     reference_path = ROOT / "artifacts" / "stage2_ref" / "s1_tiny.npy"
-    if not reference_path.is_file():
-        pytest.skip("pre-change S1 tiny reference is unavailable")
+    historical = np.loadtxt(ROOT / "reference/s1_crosscheck/s1_tiny_63768a6.csv",
+                            delimiter=",", skiprows=1)
+    if reference_path.is_file():
+        np.testing.assert_array_equal(np.load(reference_path), historical)
     kwargs = dict(snapshot_count=2, max_sites=4, grid_spacing_m=1000.0)
     implicit = SimulationConfig(**kwargs)
     explicit = SimulationConfig(**kwargs, scheme="S1")
@@ -128,7 +130,7 @@ def test_s1_tiny_deployment_is_bit_identical_to_prechange_reference(tmp_path):
          row["is_active"], row["load_fraction"]]
         for row in implicit_result["loads"]
     ])
-    np.testing.assert_array_equal(rows, np.load(reference_path))
+    np.testing.assert_array_equal(rows, historical)
     assert [row["sector_id"] for row in implicit_result["loads"][:4]] == [0, 3, 6, 9]
     assert [meta["sector_id"] for meta in implicit_result["sector_meta"]] == [0, 3, 6, 9]
 

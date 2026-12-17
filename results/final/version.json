@@ -1,0 +1,14 @@
+{
+  "head": "ae500cce8b518e3cec2892433fb0fe66d9de14ed",
+  "content_sha256": "6f20a3193ac443ac6153ad87e6de2e3edb0fd9df0d9c527f83e73ed2e3570626",
+  "dependencies": {
+    "python": "3.12.11",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "pandas": "3.1.2",
+    "matplotlib": "3.11.2",
+    "pyyaml": "6.0.4",
+    "pydantic": "2.14.4",
+    "pytest": "9.2.0"
+  }
+}

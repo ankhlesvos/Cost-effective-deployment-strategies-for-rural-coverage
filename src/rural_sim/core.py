@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import numpy as np
 from scipy.special import ndtr
@@ -11,10 +12,14 @@ RATE_TOL = 1e-9
 DIST2_TOL_KM2 = 1e-12
 
 
-def hata_path_loss_db(distance_km, height_m=30.0, frequency_mhz=800.0, mobile_height_m=1.5):
+def hata_path_loss_db(distance_km, height_m=30.0, frequency_mhz=800.0, mobile_height_m=1.5, propagation="karlsson"):
     d = np.asarray(distance_km, dtype=np.float64)
     a_hm = (1.1 * np.log10(frequency_mhz) - 0.7) * mobile_height_m - (1.56 * np.log10(frequency_mhz) - 0.8)
     c_m = 40.94 + 4.78 * np.log10(frequency_mhz / 28.0) ** 2 - 18.33 * np.log10(frequency_mhz)
+    if propagation == "classic":
+        c_m = 40.94 + 4.78 * np.log10(frequency_mhz) ** 2 - 18.33 * np.log10(frequency_mhz)
+    elif propagation != "karlsson":
+        raise ValueError(f"Unknown propagation correction: {propagation}")
     at_one = (69.55 + 26.16 * np.log10(frequency_mhz) - 13.82 * np.log10(height_m)
               - a_hm - c_m)
     slope_3d = np.sqrt(d * d + ((height_m - mobile_height_m) / 1000.0) ** 2)
@@ -97,7 +102,7 @@ def link_power_dbm_all(xy, sites_xy, cfg, shadow):
         raise ValueError("shadow must have shape (n_sites, n_positions)")
     distances = np.sqrt(((xy[:, None, :] - sites_xy[None, :, :]) ** 2).sum(axis=2))
     path_loss = hata_path_loss_db(
-        distances, cfg.base_station_height_m, cfg.frequency_mhz, cfg.mobile_height_m
+        distances, cfg.base_station_height_m, cfg.frequency_mhz, cfg.mobile_height_m, cfg.propagation
     )
     if cfg.scheme == "S3":
         gain = sector_gain_dbi(
@@ -121,9 +126,8 @@ def serving_sector_ids(median_power_dbm, serving_sites=None):
 
     ``serving_sites`` restricts the choice to those sites (nearest
     association); without it, the maximum over every site and local sector is
-    used (strongest-median-power association).  This deterministic median
-    choice is made once per position: coverage and service reuse that sector
-    and the same per-site shadow sample, never a shadow-dependent re-association.
+    used. For strongest association the caller supplies the instantaneous
+    rated probe power including the site's shared shadow draw.
     """
     median_power_dbm = np.asarray(median_power_dbm, dtype=np.float64)
     n_positions, n_sites, n_local = median_power_dbm.shape
@@ -170,7 +174,7 @@ def median_probe_power_dbm(xy, sites_xy, cfg):
     serving, distances2 = nearest_sites(xy, sites_xy)
     distance = np.sqrt(distances2[np.arange(len(xy)), serving])
     return (10*np.log10(1000*cfg.transmit_power_w) + cfg.transmit_gain_dbi + cfg.receive_gain_dbi
-            - hata_path_loss_db(distance, cfg.base_station_height_m, cfg.frequency_mhz, cfg.mobile_height_m)), serving
+            - hata_path_loss_db(distance, cfg.base_station_height_m, cfg.frequency_mhz, cfg.mobile_height_m, cfg.propagation)), serving
 
 
 def theoretical_area_coverage(sites_xy, cfg, grid_km):
@@ -333,11 +337,26 @@ def scan_summary(values, target=0.95, m_values=None):
     assert len(m_values) == len(values)
     reached = np.flatnonzero(values >= target - 1e-12)
     finite = np.flatnonzero(np.isfinite(values))
-    peak = float(np.max(values[finite]))
+    peak = float(np.max(values[finite])) if finite.size else None
     return {"m95": int(m_values[reached[0]]) if len(reached) else None,
             "reached": bool(len(reached)), "peak": peak,
-            "peak_m": int(m_values[finite[np.argmax(values[finite])]]),
+            "peak_m": int(m_values[finite[np.argmax(values[finite])]]) if finite.size else None,
             "scanned_m_min": int(m_values.min()), "scanned_m_max": int(m_values.max())}
+
+
+def coverage_digest(mask):
+    """Fingerprint ordered booleans including the unpadded length."""
+    return hashlib.sha256(len(mask).to_bytes(8, "big") + np.packbits(mask).tobytes()).hexdigest()
+
+
+def _frame_audit(m, t, grid_ok, person_ok, service):
+    grouped = np.flatnonzero(np.isfinite(service.interference_mw))
+    return {"m": int(m), "snapshot_id": int(t),
+            "grouped_ids": grouped.tolist(),
+            "interference_mw": service.interference_mw[grouped].tolist(),
+            "sinr_linear": service.sinr[grouped].tolist(),
+            "area_digest": coverage_digest(grid_ok),
+            "population_digest": coverage_digest(person_ok)}
 
 
 def run_deployment(m, cfg, cache, snapshots=None, sites_xy=None):
@@ -378,11 +397,12 @@ def run_deployment(m, cfg, cache, snapshots=None, sites_xy=None):
     resident_median, resident_serving = median_probe_power_dbm(residents, sites, cfg)
     resident_median_all = (10*np.log10(1000*cfg.transmit_power_w) + cfg.transmit_gain_dbi + cfg.receive_gain_dbi
                            - hata_path_loss_db(np.sqrt(((residents[:, None, :]-sites[None, :, :])**2).sum(axis=2)),
-                                               cfg.base_station_height_m, cfg.frequency_mhz, cfg.mobile_height_m))
+                                               cfg.base_station_height_m, cfg.frequency_mhz, cfg.mobile_height_m, cfg.propagation))
     hits = np.zeros(len(xy), dtype=np.int64)
     binary_t0 = None
     rows, load_rows = [], []
     rate_samples = []
+    audit = []
     location_ids = np.arange(len(xy))
     for t in snapshots:
         grid_probe = grid_median - np.asarray(grid_shadow[t, grid_serving, location_ids])
@@ -394,6 +414,7 @@ def run_deployment(m, cfg, cache, snapshots=None, sites_xy=None):
                                    10.0**(resident_power_all.T/10.0), cfg.noise_mw,
                                    cfg.required_rate_bps, cfg.bandwidth_hz)
         hits += grid_ok
+        audit.append(_frame_audit(m, t, grid_ok, person_ok, service))
         rate_samples.extend(service.actual_rate_bps[np.asarray(activation[t], dtype=bool)].tolist())
         if t == 0:
             binary_t0 = grid_ok.copy()
@@ -416,7 +437,18 @@ def run_deployment(m, cfg, cache, snapshots=None, sites_xy=None):
             "loads": load_rows, "probability": probability.reshape(round(10000/cfg.grid_spacing_m), -1),
             "binary_t0": binary_t0.reshape(round(10000/cfg.grid_spacing_m), -1),
             "actual_rate_bps_active": np.asarray(rate_samples, dtype=np.float64),
-            "sector_meta": _sector_meta(m, cfg)}
+            "sector_meta": _sector_meta(m, cfg), "coverage_audit": audit}
+
+
+def strongest_probe(median, shadow, chunk=2048):
+    """Select the winning probe in each position block using global sector IDs."""
+    probe = np.empty(len(median))
+    for start in range(0, len(median), chunk):
+        block = slice(start, start + chunk)
+        power = median[block] - shadow[:, block].T[..., None]
+        winner = serving_sector_ids(power)
+        probe[block] = power[np.arange(len(power)), winner // 3, winner % 3]
+    return probe
 
 
 def _run_deployment_sectors(m, cfg, cache, snapshots, sites_xy=None):
@@ -437,37 +469,35 @@ def _run_deployment_sectors(m, cfg, cache, snapshots, sites_xy=None):
     grid_shadow = np.load(cache.grid_shadow_path, mmap_mode="r")
     xy = grid_xy(cfg.grid_spacing_m / 1000.0)
 
-    # Association and median probe power are deterministic per deployment.
     grid_median_all = median_link_power_dbm_all(xy, sites, cfg)
     resident_median_all = median_link_power_dbm_all(residents, sites, cfg)
     if cfg.association_rule == "nearest":
         grid_sites, _ = nearest_sites(xy, sites)
         resident_sites, _ = nearest_sites(residents, sites)
-    else:
-        grid_sites = resident_sites = None
-    grid_serving = serving_sector_ids(grid_median_all, grid_sites)
-    resident_serving = serving_sector_ids(resident_median_all, resident_sites)
-    compact_grid_serving = (grid_serving // 3) * cfg.sectors_per_site + grid_serving % 3
-    compact_resident_serving = ((resident_serving // 3) * cfg.sectors_per_site
-                                + resident_serving % 3)
-    grid_median = grid_median_all.reshape(len(xy), -1)[
-        np.arange(len(xy)), compact_grid_serving
-    ]
+        grid_serving = serving_sector_ids(grid_median_all, grid_sites)
+        resident_serving = serving_sector_ids(resident_median_all, resident_sites)
+        grid_median = grid_median_all[np.arange(len(xy)), grid_sites, grid_serving % 3]
     resident_median_all = resident_median_all.reshape(len(residents), -1)
     sector_ids = np.array([meta["sector_id"] for meta in _sector_meta(m, cfg)], dtype=np.int64)
     hits = np.zeros(len(xy), dtype=np.int64)
     binary_t0 = None
     rows, load_rows = [], []
     rate_samples = []
+    audit = []
     location_ids = np.arange(len(xy))
     resident_ids = np.arange(len(residents))
     for t in snapshots:
-        grid_site = grid_serving // 3
-        grid_probe = grid_median - np.asarray(grid_shadow[t, grid_site, location_ids])
+        if cfg.association_rule == "nearest":
+            grid_probe = grid_median - np.asarray(grid_shadow[t, grid_sites, location_ids])
+        else:
+            grid_probe = strongest_probe(grid_median_all, grid_shadow[t, :m])
         grid_ok = coverage_mask(grid_probe, cfg.p_min_dbm)
         resident_power_all = (resident_median_all
                               - np.repeat(np.asarray(resident_shadow[t, :m, :]).T,
                                           cfg.sectors_per_site, axis=1))
+        if cfg.association_rule == "strongest":
+            resident_serving = serving_sector_ids(resident_power_all.reshape(len(residents), m, -1))
+        compact_resident_serving = (resident_serving // 3) * cfg.sectors_per_site + resident_serving % 3
         person_ok = coverage_mask(
             resident_power_all[resident_ids, compact_resident_serving], cfg.p_min_dbm
         )
@@ -477,6 +507,7 @@ def _run_deployment_sectors(m, cfg, cache, snapshots, sites_xy=None):
             cfg.required_rate_bps, cfg.bandwidth_hz, cfg.interference_mode, sector_ids,
         )
         hits += grid_ok
+        audit.append(_frame_audit(m, t, grid_ok, person_ok, service))
         rate_samples.extend(service.actual_rate_bps[np.asarray(activation[t], dtype=bool)].tolist())
         if t == 0:
             binary_t0 = grid_ok.copy()
@@ -500,4 +531,4 @@ def _run_deployment_sectors(m, cfg, cache, snapshots, sites_xy=None):
             "loads": load_rows, "probability": probability.reshape(round(10000/cfg.grid_spacing_m), -1),
             "binary_t0": binary_t0.reshape(round(10000/cfg.grid_spacing_m), -1),
             "actual_rate_bps_active": np.asarray(rate_samples, dtype=np.float64),
-            "sector_meta": _sector_meta(m, cfg)}
+            "sector_meta": _sector_meta(m, cfg), "coverage_audit": audit}

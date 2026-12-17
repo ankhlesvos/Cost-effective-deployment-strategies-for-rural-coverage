@@ -27,9 +27,9 @@ def _tiny(scheme="S1", **changes):
 
 def test_registry_completeness_and_entry_configs():
     assert set(EXPERIMENTS) == {"baseline", "power_sector", "tower", "interference", "association", "demand",
-                                "placement"}
+                                "population", "propagation", "placement"}
     expected_counts = {"baseline": 1, "power_sector": 3, "tower": 4, "interference": 9,
-                       "association": 6, "demand": 12, "placement": 2}
+                       "association": 6, "demand": 12, "placement": 2, "population": 4, "propagation": 6}
     assert {name: len(entries) for name, entries in EXPERIMENTS.items()} == expected_counts
     base = load_config(ROOT / "configs/base.yaml")
     configs = {(name, entry.variant): experiment_entries(name, base, entry.variant)[0][1]
@@ -55,10 +55,14 @@ def test_registry_completeness_and_entry_configs():
 
 def test_one_cache_and_activation_masks(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    configs = [cfg for name in EXPERIMENTS for _, cfg in experiment_entries(name, load_config(ROOT / "configs/base.yaml"))]
+    base = load_config(ROOT / "configs/base.yaml")
+    configs = [cfg for name in EXPERIMENTS for _, cfg in experiment_entries(name, base)]
     caches = [run_cache(cfg) for cfg in configs]
-    assert len({cache.cache_id for cache in caches}) == 1
-    assert len({cache.path for cache in caches}) == 1
+    assert len({cache.cache_id for cache in caches}) == 2
+    for cfg, cache in zip(configs, caches):
+        assert (cache.path == caches[0].path) == (cfg.population_layout == "80_20")
+        for key in ("activation_u", "grid_shadow", "resident_shadow"):
+            assert cache.manifest["files"][key]["sha256"] == caches[0].manifest["files"][key]["sha256"]
     masks = caches[-1].manifest["files"]["activation_mask"]
     assert set(masks) == {"0.01", "0.05", "0.1"}
     activation_index = sum(len(EXPERIMENTS[name]) for name in ["baseline", "power_sector", "tower",
@@ -151,7 +155,7 @@ def test_stage2_yaml_documents_the_same_matrix():
         if name == "baseline":
             expected = [("S1", {}, scopes["full"])]
         assert actual == expected
-    assert set(spec["experiments"]) == set(EXPERIMENTS) - {"placement"}
+    assert set(spec["experiments"]) == set(EXPERIMENTS) - {"placement", "population", "propagation"}
     for scheme, values in spec["schemes"].items():
         assert SimulationConfig.model_validate(values).scheme == scheme
     # Activation masks are declared once and cover the three documented rates.
@@ -165,11 +169,11 @@ def test_stage2_yaml_documents_the_same_matrix():
     assert spec["smoke_identity"].format(experiment="tower", variant="h30") == smoke_mode("tower", "h30")
 
 
-def test_expanded_grid_review_covers_thirteen_configs_and_freezes_100m():
+def test_expanded_grid_review_covers_seventeen_configs_and_freezes_100m():
     base = load_config(ROOT / "configs/base.yaml")
     rows = grid_review_rows(base)
-    assert len(rows) == GRID_REVIEW_CONFIG_COUNT * len(GRID_REVIEW_M) == 52
-    assert {row["config"] for row in rows} == {spec.label for spec in GRID_REVIEW_CONFIGS} | {"S1-Lloyd-30Mbps-h30"}
+    assert len(rows) == GRID_REVIEW_CONFIG_COUNT * len(GRID_REVIEW_M) == 68
+    assert {row["config"] for row in rows} == {spec.label for spec in GRID_REVIEW_CONFIGS} | {"S1-Lloyd-30Mbps-h30", "S1-Lloyd-uniform"}
     assert {row["m"] for row in rows} == {1, 4, 16, 64}
     # Every row carries both resolutions and a non-negative difference.
     for row in rows:
@@ -185,8 +189,8 @@ def test_expanded_grid_review_covers_thirteen_configs_and_freezes_100m():
     assert len(designs) == 12
     decision = grid_decision(rows, "test-hash")
     assert decision["selected_grid_spacing_m"] == 100
-    assert decision["grid_review_rows"] == 52
-    assert decision["grid_review_configs"] == 13
+    assert decision["grid_review_rows"] == 68
+    assert decision["grid_review_configs"] == 17
     assert decision["exceeding_deployments"] == []
 
 
