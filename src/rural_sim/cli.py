@@ -465,7 +465,7 @@ def _lloyd_mean_paired_rows(grid, trial_snapshots, metrics):
 
 
 def compare_experiment(experiment, base=None, run_dirs=None, artifacts_root=Path("artifacts"),
-                       variants=None):
+                       variants=None, restrict_to_design=False):
     """Export a verified comparison; run_dirs is an optional test/notebook override.
 
     ``variants`` restricts the export to a subset, which is how a partially run
@@ -495,6 +495,17 @@ def compare_experiment(experiment, base=None, run_dirs=None, artifacts_root=Path
         summary, snapshot, loads, thresholds = _comparison_summary(
             run_dir, resolved_config(cfg)["config_hash"])
         manifests.append(json.loads((run_dir/"run_manifest.json").read_text()))
+        if restrict_to_design:
+            # One verified full scan may supply the prescribed four measured points.
+            info = manifests[-1]
+            if (info["snapshot_ids"] is not None or info["snapshot_count"] != 120
+                    or not set(entry.m_values) <= set(info["m_values"])):
+                raise RuntimeError("Run does not cover the complete formal design")
+            if info["m_values"] != entry.m_values:
+                summary, snapshot, loads = [table[table.m.isin(entry.m_values)].copy()
+                                            for table in (summary, snapshot, loads)]
+                thresholds = _lloyd_mean_thresholds(summary)
+                info["m_values"] = entry.m_values
         results[entry.variant] = summary
         snapshots[entry.variant] = snapshot
         all_loads[entry.variant] = loads
@@ -535,7 +546,7 @@ def compare_experiment(experiment, base=None, run_dirs=None, artifacts_root=Path
     frame.to_csv(out / f"compare_{experiment}.csv", index=False, lineterminator="\n")
     from .diagnostics import export_diagnostics
     export_diagnostics(experiment, {entry.variant: (Path(run_dirs[entry.variant]), cfg)
-                                    for entry, cfg in entries}, out)
+                                    for entry, cfg in entries}, out, measured_m=set(frame.m))
     _long_table(experiment, snapshots, all_loads, out)
     _threshold_table(all_thresholds, out)
     _load_distribution(all_loads, out)

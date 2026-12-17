@@ -57,7 +57,7 @@ def _plot_rates(frame, out):
     plt.close(fig)
 
 
-def export_diagnostics(experiment, runs, out):
+def export_diagnostics(experiment, runs, out, measured_m=None):
     if experiment not in {"tower", "placement", "population", "propagation", "interference"}:
         return
     domain, propagation, rates = [], [], []
@@ -66,6 +66,8 @@ def export_diagnostics(experiment, runs, out):
         with sqlite3.connect(path/"results.sqlite") as db:
             sites = pd.read_sql_query("SELECT * FROM sites ORDER BY m,site_slot", db)
             for m, group in sites.groupby("m"):
+                if measured_m is not None and m not in measured_m:
+                    continue
                 directory = path/"coverage"/f"M{m:03d}"
                 if experiment == "interference":
                     hist = np.loadtxt(directory/"actual_rate_histogram.csv", delimiter=",", skiprows=1)

@@ -735,8 +735,33 @@ def save_deployment_files(run_dir, result, cfg, label=None):
         plt.close(fig)
 
 
+def compute_deployment(m, cfg, cache, snapshot_ids):
+    """Pure worker. Cache reads only, no database, output files or random stream changes."""
+    if cfg.placement == "Lloyd":
+        from .lloyd import plan_lloyd_trials
+        trials = plan_lloyd_trials(m, np.load(cache.residents_path, mmap_mode="r"),
+                                   cfg.master_seed)
+        trial_results = {
+            trial["trial_id"]: run_deployment(m, cfg, cache, snapshot_ids,
+                                              trial["final_xy"])
+            for trial in trials
+        }
+        chosen = next(trial for trial in trials if trial["chosen"])
+        result = trial_results[chosen["trial_id"]]
+        result["lloyd_trials"] = trials
+        expected_snapshots = len(result["snapshots"])
+        for trial_id, trial_result in trial_results.items():
+            if (len(trial_result["snapshots"]) != expected_snapshots
+                    or len(trial_result["loads"]) != expected_snapshots * m * cfg.sectors_per_site):
+                raise RuntimeError(f"Incomplete Lloyd radio result for M={m}, trial={trial_id}")
+    else:
+        result = run_deployment(m, cfg, cache, snapshot_ids)
+        trial_results = None
+    return result, trial_results
+
+
 def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
-                experiment=None, variant=None):
+                experiment=None, variant=None, executor=None):
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     m_values = list(m_values)
@@ -796,7 +821,14 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
         db.execute("PRAGMA foreign_keys=ON")
         try:
             verify_scope(db, run_dir.name, config_id, m_values)
-            for m in m_values:
+            pending = {}
+            existing = {row[0] for row in db.execute("SELECT m FROM checkpoints")} if resume else set()
+            for index, m in enumerate(m_values):
+                # Keep at most four deployments in flight. Validate checkpoints before reuse.
+                if executor is not None:
+                    for upcoming in m_values[index:index+4]:
+                        if upcoming not in existing and upcoming not in pending:
+                            pending[upcoming] = executor.submit(compute_deployment, upcoming, cfg, cache, snapshot_ids)
                 coverage_dir = run_dir/"coverage"/f"M{m:03d}"
                 stored = db.execute("SELECT checksum FROM checkpoints WHERE run_id=? AND config_id=? AND m=?",
                                     (run_dir.name, config_id, m)).fetchone()
@@ -823,30 +855,14 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
                         continue
                     with db:
                         clear_deployment(db, run_dir.name, config_id, m)
-                    if cfg.placement == "Lloyd":
-                        from .lloyd import plan_lloyd_trials
-                        trials = plan_lloyd_trials(m, np.load(cache.residents_path, mmap_mode="r"),
-                                                   cfg.master_seed)
-                        trial_results = {
-                            trial["trial_id"]: run_deployment(m, cfg, cache, snapshot_ids,
-                                                              trial["final_xy"])
-                            for trial in trials
-                        }
-                        chosen = next(trial for trial in trials if trial["chosen"])
-                        result = trial_results[chosen["trial_id"]]
-                        result["lloyd_trials"] = trials
-                        expected_snapshots = len(result["snapshots"])
-                        for trial_id, trial_result in trial_results.items():
-                            if (len(trial_result["snapshots"]) != expected_snapshots
-                                    or len(trial_result["loads"]) != expected_snapshots * m * cfg.sectors_per_site):
-                                raise RuntimeError(f"Incomplete Lloyd radio result for M={m}, trial={trial_id}")
+                    if m in pending:
+                        result, trial_results = pending.pop(m).result()
                     else:
-                        result = run_deployment(m, cfg, cache, snapshot_ids)
-                        trial_results = None
+                        result, trial_results = compute_deployment(m, cfg, cache, snapshot_ids)
                     with db:
                         write_deployment(db, run_dir.name, config_id, result, cfg)
                         if trial_results is not None:
-                            write_lloyd_trials(db, run_dir.name, config_id, m, trials, trial_results, cfg)
+                            write_lloyd_trials(db, run_dir.name, config_id, m, result["lloyd_trials"], trial_results, cfg)
                     figure_label = None if experiment in (None, "baseline") else " ".join(
                         [cfg.scheme, cfg.association_rule, cfg.interference_mode])
                     save_deployment_files(run_dir, result, cfg, figure_label)
