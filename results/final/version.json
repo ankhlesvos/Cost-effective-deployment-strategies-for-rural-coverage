@@ -1,8 +1,8 @@
 {
-  "head": "ae500cce8b518e3cec2892433fb0fe66d9de14ed",
-  "content_sha256": "6f20a3193ac443ac6153ad87e6de2e3edb0fd9df0d9c527f83e73ed2e3570626",
+  "head": "3e7191e8e78f34d4aacf73c3cf0533d80e8735e5",
+  "content_sha256": "77c92547f2f501293d495cbe2aa1af0b1db8160399e74213cbc0aea77a4e7a62",
   "dependencies": {
-    "python": "3.12.11",
+    "python": "3.12.10",
     "numpy": "2.5.5",
     "scipy": "1.18.1",
     "pandas": "3.1.2",

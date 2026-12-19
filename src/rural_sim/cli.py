@@ -785,10 +785,7 @@ def validate(config_path):
     print("回归测试通过（当前代码与配置）")
 
 
-def grid_review_config(base, spec):
-    """Build one review configuration from the selected base YAML."""
-    inputs = base.model_dump(exclude=set(SimulationConfig.model_computed_fields))
-    return SimulationConfig.model_validate(inputs | spec.overrides)
+grid_review_config = experiment_config
 
 
 def grid_review_rows(base):

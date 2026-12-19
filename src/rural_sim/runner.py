@@ -576,20 +576,12 @@ def write_deployment(db, run_id, config_id, result, cfg):
       [(run_id, config_id, m, meta["sector_id"], meta["site_slot"], meta["local_id"],
         meta["azimuth_deg"], meta["p_max_w"], meta["gain_peak_dbi"], meta["bandwidth_hz"])
        for meta in result["sector_meta"]])
-    s = pd.DataFrame(result["snapshots"])
-    means = {key: mean_ci95(s[column]) for key, column in
-             [("area", "area_coverage"), ("population", "population_coverage"), ("satisfaction", "user_satisfaction")]}
-    nonempty = s.active_count > 0
-    failure_fractions = {name: mean_ci95(s.loc[nonempty, name]/s.loc[nonempty, "active_count"])[0]
-                         for name in ["failure_coverage", "failure_interference", "failure_resources"]}
+    values = _summary_values(result["snapshots"], result["loads"])
     db.execute("""INSERT INTO summary VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-      (run_id, config_id, m, means["area"][0], means["area"][1], means["area"][2],
-       means["population"][0], means["population"][1], means["population"][2],
-       means["satisfaction"][0], means["satisfaction"][1], means["satisfaction"][2],
-       mean_ci95(s.q_unlimited)[0], failure_fractions["failure_coverage"],
-       failure_fractions["failure_interference"], failure_fractions["failure_resources"],
-       means["satisfaction"][0],
-       float(np.mean([r["load_fraction"] for r in result["loads"]]))))
+      (run_id, config_id, m, *values["area"], *values["population"], *values["satisfaction"],
+       values["q_unlimited_mean"], values["failure_fractions"]["failure_coverage"],
+       values["failure_fractions"]["failure_interference"], values["failure_fractions"]["failure_resources"],
+       values["satisfaction"][0], values["mean_load"]))
 
 
 def _summary_values(snapshots, loads):

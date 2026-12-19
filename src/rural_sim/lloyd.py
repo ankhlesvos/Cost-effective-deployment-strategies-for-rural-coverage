@@ -165,8 +165,7 @@ def plan_lloyd_trials(m, residents, master_seed):
         initial_xy = xy[ids]
         result = lloyd_from_initial(xy, weights, initial_xy)
         trials.append({"m": int(m), "trial_id": trial_id, "seed_path": seed_path,
-                       "initial_xy": initial_xy, "initial_grid_ids": ids,
-                       "degenerate": bool(degenerate), **result})
+                       "initial_xy": initial_xy, "degenerate": bool(degenerate), **result})
     choose_lloyd_trial(trials)
     return trials
 

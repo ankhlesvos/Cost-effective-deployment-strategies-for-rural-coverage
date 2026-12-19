@@ -379,14 +379,13 @@ def run_deployment(m, cfg, cache, snapshots=None, sites_xy=None):
             or cfg.interference_mode != "active_only"):
         return _run_deployment_sectors(m, cfg, cache, snapshots, sites_xy)
     if sites_xy is None:
-        sites, integer_xy = deploy_sites(m)
+        sites, _ = deploy_sites(m)
     else:
         sites = np.asarray(sites_xy, dtype=np.float64)
         if not isinstance(m, (int, np.integer)) or not 1 <= m <= 100 or sites.shape != (m, 2):
             raise ValueError("sites_xy must have shape (m, 2) for integer m in 1..100")
         if not np.isfinite(sites).all():
             raise ValueError("sites_xy must contain only finite coordinates")
-        integer_xy = None
     snapshots = np.arange(cfg.snapshot_count) if snapshots is None else np.asarray(snapshots, dtype=np.int64)
     residents = np.load(cache.residents_path, mmap_mode="r")
     activation = np.load(cache.activation_mask_path, mmap_mode="r")
@@ -433,7 +432,7 @@ def run_deployment(m, cfg, cache, snapshots=None, sites_xy=None):
                               "is_active": int(service.is_active[b]), "load_fraction": float(service.loads[b])})
     probability = hits / len(snapshots)
     assert abs(probability.mean() - np.mean([r["area_coverage"] for r in rows])) < 1e-12
-    return {"m": m, "sites": sites, "integer_xy": integer_xy, "snapshots": rows,
+    return {"m": m, "sites": sites, "snapshots": rows,
             "loads": load_rows, "probability": probability.reshape(round(10000/cfg.grid_spacing_m), -1),
             "binary_t0": binary_t0.reshape(round(10000/cfg.grid_spacing_m), -1),
             "actual_rate_bps_active": np.asarray(rate_samples, dtype=np.float64),
@@ -454,14 +453,13 @@ def strongest_probe(median, shadow, chunk=2048):
 def _run_deployment_sectors(m, cfg, cache, snapshots, sites_xy=None):
     """Generic S2/S3 and association/interference-comparison deployment path."""
     if sites_xy is None:
-        sites, integer_xy = deploy_sites(m)
+        sites, _ = deploy_sites(m)
     else:
         sites = np.asarray(sites_xy, dtype=np.float64)
         if not isinstance(m, (int, np.integer)) or not 1 <= m <= 100 or sites.shape != (m, 2):
             raise ValueError("sites_xy must have shape (m, 2) for integer m in 1..100")
         if not np.isfinite(sites).all():
             raise ValueError("sites_xy must contain only finite coordinates")
-        integer_xy = None
     snapshots = np.arange(cfg.snapshot_count) if snapshots is None else np.asarray(snapshots, dtype=np.int64)
     residents = np.load(cache.residents_path, mmap_mode="r")
     activation = np.load(cache.activation_mask_path, mmap_mode="r")
@@ -527,7 +525,7 @@ def _run_deployment_sectors(m, cfg, cache, snapshots, sites_xy=None):
                               "load_fraction": float(service.loads[b])})
     probability = hits / len(snapshots)
     assert abs(probability.mean() - np.mean([r["area_coverage"] for r in rows])) < 1e-12
-    return {"m": m, "sites": sites, "integer_xy": integer_xy, "snapshots": rows,
+    return {"m": m, "sites": sites, "snapshots": rows,
             "loads": load_rows, "probability": probability.reshape(round(10000/cfg.grid_spacing_m), -1),
             "binary_t0": binary_t0.reshape(round(10000/cfg.grid_spacing_m), -1),
             "actual_rate_bps_active": np.asarray(rate_samples, dtype=np.float64),
