@@ -6,4 +6,3 @@ pandas>=2.0
 matplotlib>=3.8
 PyYAML>=6
 pydantic>=2
-pytest>=8

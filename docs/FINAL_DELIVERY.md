@@ -2,7 +2,7 @@
 
 2026-12-17 · 正式计算提交 `ae500cce8b518e3cec2892433fb0fe66d9de14ed` · 根目录 [统一实现规范](../simulation_design_overview.md) · [小组决定](IMPLEMENTATION_DECISIONS.md)
 
-本次结果使用 [results/final](../results/final/)。[只读 Notebook](../notebooks/final_analysis.ipynb) 可从干净内核检查清单、读取表格和展示图件。复现命令见 [运行手册](RUNBOOK.md)。旧目录保留作历史复核，整改前的固定中位功率关联结果已停用。这里的正式实验指按项目合同完成计算，不代表教师批准或实际投资建议。
+本次结果使用 [results/final](../results/final/)。[只读 Notebook](../notebooks/final_analysis.ipynb) 可从干净内核检查清单、读取表格和展示图件。当前 [运行手册](RUNBOOK.md) 仅提供结果查看与图件重建命令；旧目录在当前精简副本中已删除，整改前的固定中位功率关联结果已停用。这里的正式实验指按项目合同完成计算，不代表教师批准或实际投资建议。
 
 ## 结论
 
@@ -32,9 +32,9 @@
 
 1. Python 3.12.11。扫描前 129 项通过，1 项依赖完整 S1 扫描而延后。S1 生成后立即运行独立交叉测试，3 项通过。随后完整回归 130 项全通过，无跳过。新增 4 项发布数据测试全通过，包含最终文件清单、原始负载与年成本恒等式、目标与预算、独立曲线、配对和只读 Notebook。另从 notebooks 目录启动新内核并全部执行成功。
 2. [网格复核](../results/final/grid_review.csv) 17 类 × 4 档，最大面积差 0.000111793，冻结 100 m。47 个变体均完成两帧、四档 smoke，正式实验按配置、缓存及范围共用 30 份独立运行，17 次等价复用。共 792 个主部署、95,040 条主快照、5,831,400 条主负载，逐帧四类人数守恒。Lloyd 另存 124,800 条 trial 快照，含 chosen，不能直接与主表相加。
-3. [变体映射](../results/final/runs.csv)记录实际源目录 ID 和提取范围。[源码与环境](../results/final/version.json)保留当时指纹。运行时工作区还含原有未跟踪的三份评审文档和系统文件，不属于发布内容。数据库、全量随机缓存及逐帧诊断留在本地 artifacts。发布的是精选表图和 SHA256 清单。
+3. [变体映射](../results/final/runs.csv)记录实际源目录 ID 和提取范围。[源码与环境](../results/final/version.json)保留当时指纹。运行时工作区还含原有未跟踪的三份评审文档和系统文件，不属于发布内容。当时数据库、全量随机缓存及逐帧诊断留在本地 artifacts；这些原始数据在当前精简副本中已删除。发布的是精选表图和 SHA256 清单。
 4. 区间以有效帧为单位，配对使用双方均有效的交集。固定布局不能代表不同地形。主表 700 档中 427 档满意率区间半宽超过 1 个百分点，需求对照最大约 3.04 个百分点。未增加样本，未宣称全部达到精度目标。S2 功耗、归一化价格、传播物理适用性和静态干扰均为解释限制。
 
 ## 问题关闭记录
 
-[原整改报告](REMEDIATION_REPORT.md)保留整改当时的状态。用户随后确认 D。IR-04 已由 economics.py、diagnostics.py、release.py 及 tests/test_economics.py 完成，IR-05 已补充传播情景成本。IR-01 的正式替换数据位于 final/association，IR-02、03、07、12 的关卡用于本次运行，IR-06、08–11 的输出和交付检查已完成。旧报告中的暂缓与缺件记录不代表本次交付状态。
+用户随后确认 D。IR-04 已由 economics.py、diagnostics.py、release.py 及 tests/test_economics.py 完成，IR-05 已补充传播情景成本。IR-01 的正式替换数据位于 final/association，IR-02、03、07、12 的关卡用于本次运行，IR-06、08–11 的输出和交付检查已完成。
