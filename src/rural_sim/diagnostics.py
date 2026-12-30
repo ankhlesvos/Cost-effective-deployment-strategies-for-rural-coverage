@@ -18,8 +18,6 @@ def domain_counts(distances2, prefix):
 
 
 def spatial_diagnostics(sites, residents, cfg, probability):
-    if cfg.association_rule != "nearest":
-        raise ValueError("Fixed service distances require nearest association")
     xy = grid_xy(cfg.grid_spacing_m/1000)
     serving, d2 = nearest_sites(xy, sites)
     _, resident_d2 = nearest_sites(residents, sites)
@@ -58,9 +56,9 @@ def _plot_rates(frame, out):
 
 
 def export_diagnostics(experiment, runs, out, measured_m=None):
-    if experiment not in {"tower", "placement", "population", "propagation", "interference"}:
+    if experiment not in {"tower", "placement", "population", "interference"}:
         return
-    domain, propagation, rates = [], [], []
+    domain, rates = [], []
     for variant, (path, cfg) in runs.items():
         residents = _residents(cfg)
         with sqlite3.connect(path/"results.sqlite") as db:
@@ -80,16 +78,6 @@ def export_diagnostics(experiment, runs, out, measured_m=None):
                                               cfg, np.load(directory/"probability.npy"))
                 domain.append(dict(variant=variant, layout=cfg.population_layout, m=m,
                                    placement=cfg.placement, **spatial))
-                if experiment == "propagation":
-                    frames = json.loads((directory/"coverage_audit.json").read_text())
-                    sinr = [x for row in frames for x in row["sinr_linear"]]
-                    failures = db.execute("SELECT avg(failure_coverage), avg(failure_interference), "
-                                          "avg(failure_resources) FROM snapshots WHERE m=?", (int(m),)).fetchone()
-                    propagation.append(dict(variant=variant, m=m, grouped_samples=len(sinr),
-                                            mean_grouped_sinr_linear=np.mean(sinr) if sinr else None,
-                                            mean_failure_coverage=failures[0],
-                                            mean_failure_interference=failures[1],
-                                            mean_failure_resources=failures[2]))
     if rates:
         _plot_rates(pd.DataFrame(rates), out)
     if domain:
@@ -97,8 +85,6 @@ def export_diagnostics(experiment, runs, out, measured_m=None):
         frame.to_csv(out/"domain.csv", index=False)
         if experiment in {"population", "placement"}:
             _periphery(frame, out)
-    if propagation:
-        pd.DataFrame(propagation).to_csv(out/"propagation_diagnostics.csv", index=False)
 
 
 def verified_load_inputs(run_dir):

@@ -8,7 +8,7 @@ schemes:
 m_scopes:
   full: 1..100
   small: [1, 4, 16, 64]
-# One cache shared across the whole Stage-2 matrix (scheme, tower, association,
+# One cache shared across the whole Stage-2 matrix (scheme, tower,
 # demand and interference do not enter the cache contract); activation masks are
 # derived from the same activation_u draw by the exact probability key, never
 # re-sampled.  A legacy 5% mask may still be named activation_a005.npy; new
@@ -18,7 +18,7 @@ activation_masks:
   - {probability: 0.05, variant: act0.05, path: activation_p0.05.npy, baseline: true}
   - {probability: 0.10, variant: act0.10, path: activation_p0.1.npy}
 # Smoke truth is per registry entry, not per configuration hash: baseline/S1,
-# power_sector/S1, tower/h30, interference/S1-active_only, association/S1-nearest
+# power_sector/S1, tower/h30, interference/S1-active_only
 # and demand/S1-act0.05 are configuration-equivalent aliases, so a shared smoke
 # directory would collide on its experiment/variant labels.
 smoke_identity: "smoke-{experiment}-{variant}"
@@ -40,12 +40,6 @@ experiments:
       noise_only: {interference_mode: noise_only}
       active_only: {interference_mode: active_only}
       full_load: {interference_mode: full_load}
-  association:
-    m_values: small
-    schemes: [S1, S2, S3]
-    variants:
-      nearest: {association_rule: nearest}
-      strongest: {association_rule: strongest}
   demand:
     m_values: small
     schemes: [S1, S2, S3]

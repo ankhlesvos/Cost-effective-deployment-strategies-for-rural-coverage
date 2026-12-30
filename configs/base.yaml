@@ -1,6 +1,5 @@
 scheme: S1
 placement: Grid
-association_rule: nearest
 interference_mode: active_only
 population_layout: "80_20"
 master_seed: 20261213

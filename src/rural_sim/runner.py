@@ -856,7 +856,7 @@ def execute_run(cfg, cache, run_dir, m_values, snapshot_ids=None, resume=False,
                         if trial_results is not None:
                             write_lloyd_trials(db, run_dir.name, config_id, m, result["lloyd_trials"], trial_results, cfg)
                     figure_label = None if experiment in (None, "baseline") else " ".join(
-                        [cfg.scheme, cfg.association_rule, cfg.interference_mode])
+                        [cfg.scheme, cfg.interference_mode])
                     save_deployment_files(run_dir, result, cfg, figure_label)
                     with db:
                         db.execute("INSERT INTO checkpoints VALUES (?,?,?,?)",

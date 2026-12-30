@@ -18,22 +18,6 @@ def finish(fig, folder, name):
     plt.close(fig)
 
 
-def paired_plot(root, out):
-    frame = pd.read_csv(root/"association/paired_differences.csv")
-    fig, axes = plt.subplots(1,3,figsize=(12,4),layout="constrained")
-    for ax, metric in zip(axes, ["area","population","satisfaction"]):
-        for i,(label,g) in enumerate(frame[frame.metric==metric].groupby("comparison")):
-            g = g.sort_values("m")
-            ax.errorbar(np.arange(4)+(i-1)*.12, g.mean_difference*100, yerr=g.ci95_half_width*100,
-                        color=COLORS[i], marker="o", capsize=3, label=label[:2], linestyle="none")
-        ax.axhline(0,color=".4",lw=.8)
-        ax.set(title=metric.capitalize(), xlabel="Sites", xticks=range(4), xticklabels=[1,4,16,64])
-    axes[0].set_ylabel("Difference (percentage points)")
-    axes[0].legend()
-    fig.suptitle("Shadowed strongest minus nearest  |  paired 95% t intervals")
-    finish(fig,out,"association_delta.png")
-
-
 def service_plot(root, out):
     table = pd.read_csv(root/"economics/deployments.csv")
     fig, axes = plt.subplots(1,2,figsize=(12,4.7),layout="constrained")
@@ -70,10 +54,9 @@ def render(root):
     out = root/"figures"
     out.mkdir(exist_ok=True)
     with plt.rc_context({"font.size":10, "axes.titleweight":"bold", "axes.labelcolor":"#293545"}):
-        paired_plot(root,out)
         service_plot(root,out)
         load_plot(root,out)
-    write_manifest(out,["association_delta.png","service_frontier.png","loads.png"])
+    write_manifest(out,["service_frontier.png","loads.png"])
 
 
 if __name__ == "__main__":

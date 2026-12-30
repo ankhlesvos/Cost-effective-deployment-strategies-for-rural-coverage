@@ -35,7 +35,7 @@ def load_radio(path):
         frame_count=("snapshot_id","size"))
     with sqlite3.connect((path/"results.sqlite").resolve().as_uri()+"?mode=ro", uri=True) as db:
         summary = pd.read_sql_query("SELECT * FROM summary ORDER BY m", db)
-    for key in ("scheme", "placement", "association_rule", "population_layout", "propagation",
+    for key in ("scheme", "placement", "population_layout",
                 "activation_probability", "required_rate_bps", "transmit_power_w"):
         means[key] = cfg[key]
     return means.merge(summary, on=["run_id","config_id","m"], validate="one_to_one")

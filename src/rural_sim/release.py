@@ -12,7 +12,7 @@ from . import cli
 from .cache import _residents
 from .config import load_config, resolved_config
 from .delivery import INDEX
-from .economics import costs, economic_tables, load_radio, rankings
+from .economics import costs, economic_tables, load_radio
 from .publication import write_manifest
 from .runner import report, verify_run
 
@@ -106,17 +106,10 @@ def export(root, index=INDEX):
         for file in source.iterdir():
             if file.suffix in {".csv",".png"} and file.name != "file_manifest.csv":
                 shutil.copy2(file,dest/file.name)
-        if experiment in {"association","propagation","population"}:
+        if experiment == "population":
             measured = pd.concat([costs(radio[p][radio[p].m.isin(cli.SMALL_M)]).assign(strategy=v)
                                   for v,p in paths.items()],ignore_index=True)
             measured.to_csv(dest/"measured_costs.csv",index=False)
-            if experiment=="association":
-                wide = measured.pivot(index="m", columns="strategy",values="tco")
-                pd.DataFrame({s:wide[s+"-strongest"]-wide[s+"-nearest"] for s in ["S1","S2","S3"]}).to_csv(
-                    dest/"strongest_minus_nearest_cu.csv")
-            if experiment=="propagation":
-                pd.concat([rankings(measured[measured.strategy.str.endswith("-"+law)]).assign(law=law)
-                           for law in ("karlsson","classic")]).to_csv(dest/"measured_rankings.csv",index=False)
     # This directory was created above as a new, private export work area.
     shutil.rmtree(root/"_working")
     scene(runs["placement"],base,root)

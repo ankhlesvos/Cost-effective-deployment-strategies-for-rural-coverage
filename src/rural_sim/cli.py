@@ -46,8 +46,8 @@ class GridReviewConfig(NamedTuple):
     overrides: dict
 
 
-# Twelve radio configurations: S1 nearest at four tower heights, S2/S3 nearest,
-# S1/S2/S3 strongest association, and S1/S2/S3 nearest at 50 Mbps.
+# Nine radio configurations: S1 at four tower heights, S2/S3,
+# and S1/S2/S3 at 50 Mbps.
 GRID_REVIEW_CONFIGS = [
     GridReviewConfig("S1-nearest-30Mbps-h30", {"scheme": "S1", "transmit_power_w": 40.0,
                                                "base_station_height_m": 30.0}),
@@ -61,15 +61,6 @@ GRID_REVIEW_CONFIGS = [
                                                "base_station_height_m": 30.0}),
     GridReviewConfig("S3-nearest-30Mbps-h30", {"scheme": "S3", "transmit_power_w": 40.0,
                                                "base_station_height_m": 30.0}),
-    GridReviewConfig("S1-strongest-30Mbps-h30", {"scheme": "S1", "transmit_power_w": 40.0,
-                                                 "base_station_height_m": 30.0,
-                                                 "association_rule": "strongest"}),
-    GridReviewConfig("S2-strongest-30Mbps-h30", {"scheme": "S2", "transmit_power_w": 120.0,
-                                                 "base_station_height_m": 30.0,
-                                                 "association_rule": "strongest"}),
-    GridReviewConfig("S3-strongest-30Mbps-h30", {"scheme": "S3", "transmit_power_w": 40.0,
-                                                 "base_station_height_m": 30.0,
-                                                 "association_rule": "strongest"}),
     GridReviewConfig("S1-nearest-50Mbps-h30", {"scheme": "S1", "transmit_power_w": 40.0,
                                                "base_station_height_m": 30.0,
                                                "required_rate_bps": 50e6}),
@@ -82,11 +73,6 @@ GRID_REVIEW_CONFIGS = [
 ]
 
 
-GRID_REVIEW_CONFIGS.extend(
-    GridReviewConfig(f"{scheme}-classic", {"scheme": scheme, "propagation": "classic",
-                                          "transmit_power_w": 120.0 if scheme == "S2" else 40.0})
-    for scheme in ("S1", "S2", "S3")
-)
 GRID_REVIEW_CONFIG_COUNT = len(GRID_REVIEW_CONFIGS) + 2  # Lloyd for both populations
 
 
@@ -118,9 +104,6 @@ EXPERIMENTS = {
     "interference": _factor_entries(["S1", "S2", "S3"],
                                    [(mode, {"interference_mode": mode})
                                     for mode in ["noise_only", "active_only", "full_load"]], SMALL_M),
-    "association": _factor_entries(["S1", "S2", "S3"],
-                                  [(rule, {"association_rule": rule})
-                                   for rule in ["nearest", "strongest"]], SMALL_M),
     "demand": _factor_entries(["S1", "S2", "S3"],
                              [("act0.01", {"activation_probability": 0.01}),
                               ("act0.05", {"activation_probability": 0.05}),
@@ -129,9 +112,6 @@ EXPERIMENTS = {
     "population": [ExperimentEntry(f"{layout}-{placement}",
                                    {"population_layout": layout, "placement": placement}, SMALL_M)
                    for layout in ("80_20", "uniform") for placement in ("Grid", "Lloyd")],
-    "propagation": _factor_entries(["S1", "S2", "S3"],
-                                   [(law, {"propagation": law}) for law in ("karlsson", "classic")],
-                                   SMALL_M),
     "placement": [ExperimentEntry("Grid", {}, list(range(1, 101))),
                   ExperimentEntry("Lloyd", {"placement": "Lloyd"}, list(range(1, 101)))],
 }
@@ -183,7 +163,7 @@ def smoke_mode(experiment, variant):
 
     Several registry entries are configuration-equivalent by construction
     (baseline/S1, power_sector/S1, tower/h30, interference/S1-active_only,
-    association/S1-nearest and demand/S1-act0.05 all share the base S1 hash).
+    and demand/S1-act0.05 all share the base S1 hash).
     A bare ``smoke`` mode would therefore put all of them in one directory, and
     ``execute_run`` refuses to reuse a directory whose experiment/variant labels
     differ.  Naming the entry keeps one directory per entry, so every gate record
@@ -205,7 +185,7 @@ def _check_run_gates(experiment, variant, cfg, cache):
     resolution_path = Path("artifacts/grid_review/grid_resolution.json")
     review = json.loads(resolution_path.read_text(encoding="utf-8")) if resolution_path.exists() else {}
     # The frozen resolution comes from the expanded review and is
-    # shared by every scheme, tower height, association rule and bandwidth.
+    # shared by every scheme, tower height and bandwidth.
     expected_rows = GRID_REVIEW_CONFIG_COUNT * len(GRID_REVIEW_M)
     if (review.get("selected_grid_spacing_m") != cfg.grid_spacing_m
             or review.get("code") != current_code):
@@ -244,7 +224,6 @@ _PAIRED_METRICS = {
     "three": ["area", "population", "satisfaction"],
     "interference": ["satisfaction", "satisfied_count", "failure_interference",
                      "failure_resources", "mean_interference_mw"],
-    "association": ["area", "population", "satisfaction", "sector_load"],
     "demand": ["satisfaction", "sector_load"],
 }
 
@@ -254,10 +233,6 @@ def _paired_design(experiment):
         return [(f"{a}-minus-{b}", a, b, _PAIRED_METRICS["three"]) for a, b in
                 [("uniform-Grid", "80_20-Grid"), ("uniform-Lloyd", "80_20-Lloyd"),
                  ("uniform-Lloyd", "uniform-Grid"), ("80_20-Lloyd", "80_20-Grid")]]
-    if experiment == "propagation":
-        return [(f"{scheme}-classic-karlsson", f"{scheme}-classic", f"{scheme}-karlsson",
-                 _PAIRED_METRICS["three"] + ["failure_interference", "failure_resources"])
-                for scheme in ("S1", "S2", "S3")]
     if experiment == "power_sector":
         return [(label, left, right, _PAIRED_METRICS["three"])
                 for label, left, right in [("S2-S1", "S2", "S1"), ("S3-S2", "S3", "S2"),
@@ -271,9 +246,6 @@ def _paired_design(experiment):
                  _PAIRED_METRICS["interference"])
                 for scheme in ["S1", "S2", "S3"]
                 for left, right in [("noise_only", "active_only"), ("full_load", "active_only")]]
-    if experiment == "association":
-        return [(f"{scheme}-strongest-nearest", f"{scheme}-strongest", f"{scheme}-nearest",
-                 _PAIRED_METRICS["association"]) for scheme in ["S1", "S2", "S3"]]
     if experiment == "demand":
         return [(f"{scheme}-{left}-{right}", f"{scheme}-{left}", f"{scheme}-{right}",
                  _PAIRED_METRICS["demand"])
@@ -717,7 +689,7 @@ def _comparison_figure(experiment, results, out):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    small = experiment in {"interference", "association", "demand"}
+    small = experiment in {"interference", "demand"}
     metrics = ["satisfaction"] if small else list(_METRICS)
     fig, axes = plt.subplots(1, len(metrics), figsize=(6 * len(metrics), 4.5),
                              sharey=True, constrained_layout=True)
@@ -799,7 +771,6 @@ def grid_review_rows(base):
             coverage = {grid: theoretical_area_coverage(sites, cfg, grid / 1000.0)
                         for grid in GRID_REVIEW_GRIDS_M}
             rows.append({"config": spec.label, "scheme": cfg.scheme, "placement": cfg.placement,
-                         "association_rule": cfg.association_rule,
                          "base_station_height_m": float(cfg.base_station_height_m),
                          "required_rate_bps": float(cfg.required_rate_bps),
                          "m": int(m),
@@ -818,7 +789,6 @@ def grid_review_rows(base):
                         for grid in GRID_REVIEW_GRIDS_M}
             label = "S1-Lloyd-30Mbps-h30" if layout == "80_20" else "S1-Lloyd-uniform"
             rows.append({"config": label, "scheme": cfg.scheme, "placement": "Lloyd",
-                         "association_rule": cfg.association_rule,
                          "base_station_height_m": float(cfg.base_station_height_m),
                          "required_rate_bps": float(cfg.required_rate_bps), "m": int(m),
                          "theoretical_area_100m": coverage[100.0], "theoretical_area_50m": coverage[50.0],

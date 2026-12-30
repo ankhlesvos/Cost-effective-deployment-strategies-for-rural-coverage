@@ -20,38 +20,36 @@ class SimulationConfig(BaseModel):
 
     scheme: Literal["S1", "S2", "S3"] = "S1"
     placement: Literal["Grid", "Lloyd"] = "Grid"
-    association_rule: Literal["nearest", "strongest"] = "nearest"
     interference_mode: Literal["noise_only", "active_only", "full_load"] = "active_only"
-    propagation: Literal["karlsson", "classic"] = "karlsson"
-    population_layout: Literal["80_20", "uniform"] = "80_20"
-    master_seed: int = Field(default=20261213, ge=0, lt=2**32)
-    layout_seed: int | None = Field(default=None, ge=0, lt=2**32)
-    population_count: int = Field(default=1000, gt=0)
-    central_population_fraction: float = Field(default=0.8, gt=0, lt=1)
-    area_side_km: float = Field(default=10.0, gt=0)
-    central_area_km2: float = Field(default=20.0, gt=0)
-    snapshot_count: int = Field(default=120, gt=0)
-    max_sites: int = Field(default=100, gt=0)
-    grid_spacing_m: float = Field(default=100.0, gt=0)
-    activation_probability: float = Field(default=0.05, gt=0, lt=1)
-    required_rate_bps: float = Field(default=30e6, gt=0)
-    bandwidth_hz: float = Field(default=20e6, gt=0)
-    frequency_mhz: float = Field(default=800.0, gt=0)
-    base_station_height_m: float = Field(default=30.0, gt=0)
-    mobile_height_m: float = Field(default=1.5, gt=0)
-    transmit_power_w: float = Field(default=40.0, gt=0)
-    transmit_gain_dbi: float = 8.0
-    sector_peak_gain_dbi: float = 15.0
-    sector_beamwidth_deg: float = Field(default=65.0, gt=0)
-    sector_max_attenuation_db: float = Field(default=25.0, ge=0)
-    sector_azimuths_deg: tuple[float, ...] = (0.0, 120.0, 240.0)
-    receive_gain_dbi: float = 0.0
-    noise_spectral_density_dbm_hz: float = -174.0
-    noise_figure_db: float = Field(default=7.0, ge=0)
-    shadow_std_db: float = Field(default=6.0, ge=0)
+    population_layout: Literal["80_20", "uniform"] = "80_20" # 人口鲁棒性对比，uniform纯随机
+    master_seed: int = Field(default=20261213, ge=0, lt=2**32) # 总种子
+    layout_seed: int | None = Field(default=None, ge=0, lt=2**32) # 只管人口分布的种子
+    population_count: int = Field(default=1000, gt=0) # 居民总人数
+    central_population_fraction: float = Field(default=0.8, gt=0, lt=1) # 80_20布局下中央高密区人口占比
+    area_side_km: float = Field(default=10.0, gt=0) # 正方形场景边长
+    central_area_km2: float = Field(default=20.0, gt=0) # 中央高密区面积
+    snapshot_count: int = Field(default=120, gt=0) # 帧数
+    max_sites: int = Field(default=100, gt=0) 
+    grid_spacing_m: float = Field(default=100.0, gt=0) # 网格间距
+    activation_probability: float = Field(default=0.05, gt=0, lt=1) # 活跃概率
+    required_rate_bps: float = Field(default=30e6, gt=0) # 目标速率
+    bandwidth_hz: float = Field(default=20e6, gt=0) # 信道带宽，默认20 MHz
+    frequency_mhz: float = Field(default=800.0, gt=0) # 载波频率，默认800 MHz
+    base_station_height_m: float = Field(default=30.0, gt=0) # 基站天线高度
+    mobile_height_m: float = Field(default=1.5, gt=0) # 终端高度
+    transmit_power_w: float = Field(default=40.0, gt=0) # 每扇区发射功率(W)
+    transmit_gain_dbi: float = 8.0 # 全向的发射天线增益
+    sector_peak_gain_dbi: float = 15.0 # S3扇区主瓣峰值增益
+    sector_beamwidth_deg: float = Field(default=65.0, gt=0) # S3扇区波束宽度
+    sector_max_attenuation_db: float = Field(default=25.0, ge=0) # 扇区天线方向图相对峰值的最大衰减上限
+    sector_azimuths_deg: tuple[float, ...] = (0.0, 120.0, 240.0) # S3三个扇区的朝向角
+    receive_gain_dbi: float = 0.0 # 手机接收天线增益
+    noise_spectral_density_dbm_hz: float = -174.0 # 热噪声功率谱密度(dBm/Hz)，常温标准值-174
+    noise_figure_db: float = Field(default=7.0, ge=0) # 接收机噪声系数(dB)，叠加在热噪声底之上
+    shadow_std_db: float = Field(default=6.0, ge=0) # 阴影衰落标准差(dB)，越大信号随位置/快照起伏越剧烈
 
     @field_validator("area_side_km")
-    @classmethod
+    @classmethod #直接看类本身，不用等对象
     def lock_phase1_area_side(cls, value: float) -> float:
         # YAML 里的整数 10 已被 pydantic 规范成 float 10.0，这里只做取值锁定。
         if value != PHASE1_AREA_SIDE_KM:
@@ -109,12 +107,12 @@ class SimulationConfig(BaseModel):
             self.noise_spectral_density_dbm_hz
             + 10 * np.log10(self.bandwidth_hz)
             + self.noise_figure_db
-        )
+        )#计算总噪声db
 
     @computed_field
     @property
     def noise_mw(self) -> float:
-        return 10 ** (self.noise_dbm / 10)
+        return 10 ** (self.noise_dbm / 10)#转化为数值
 
     @computed_field
     @property
@@ -123,7 +121,7 @@ class SimulationConfig(BaseModel):
         return self.noise_dbm + 10 * np.log10(snr)
 
 
-def load_config(path: str | Path) -> SimulationConfig:
+def load_config(path) -> SimulationConfig:
     with Path(path).open(encoding="utf-8") as stream:
         data = yaml.safe_load(stream) or {}
     if not isinstance(data, dict):
@@ -146,12 +144,6 @@ def resolved_config(cfg: SimulationConfig) -> dict:
             "sector_max_attenuation_db", "sector_azimuths_deg",
         }
         hash_payload = {key: value for key, value in resolved.items() if key not in stage2_fields}
-    # The original propagation law retains the published configuration identity.
-    hash_payload = dict(hash_payload)
-    if cfg.propagation == "karlsson":
-        hash_payload.pop("propagation")
-    if cfg.association_rule == "strongest":
-        hash_payload["association_event"] = "shadowed-per-frame-v1"
     config_hash = hashlib.sha256(
         json.dumps(hash_payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

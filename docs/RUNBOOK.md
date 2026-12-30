@@ -46,4 +46,4 @@ Git Bash / MSYS 使用：
 .venv/Scripts/python.exe -m rural_sim.final_figures results/final
 ```
 
-该命令只读取 `results/final/` 中既有 CSV，不执行模拟；它在 `results/final/figures/` 重建 `association_delta.png`、`service_frontier.png`、`loads.png` 三张图，并更新该目录的 SHA256 清单。
+该命令只读取 `results/final/` 中既有 CSV，不执行模拟；它在 `results/final/figures/` 重建 `service_frontier.png`、`loads.png` 两张图，并更新该目录的 SHA256 清单。
